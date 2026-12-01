@@ -1,0 +1,70 @@
+export type Rhythm = 'natural' | 'alternating' | 'short-long' | 'long-short' | 'custom';
+export type Language = 'de' | 'en-us' | 'en-gb';
+export interface Limits { enabled: boolean; min: number; max: number }
+export interface OptimizerOptions {
+  previewUpdatesPerSecond: number;
+  rhythm: Rhythm; zone: number; strength: number; tolerance: number;
+  pattern: ('short' | 'long')[]; includeFinal: boolean;
+  tracking: Limits; widthScale: Limits; fontScale: Limits;
+  perLine: boolean; explicitBreaks: boolean; preserveLineCount: boolean;
+  language: 'auto' | Language; hyphenate: boolean;
+  minPrefix: number; minSuffix: number; maxHyphens: number;
+  exceptions: Record<string, string>; forbidden: string[];
+}
+export interface GlyphStyle {
+  begin: number; end: number; family: string; postscript: string; style: string;
+  size: number; tracking: number; scaleX: number; scaleY: number;
+  baseline?: number;
+}
+export interface ParagraphStyle {
+  begin: number; end: number; left: number; right: number; first: number;
+  leading: number; before: number; after: number;
+}
+export interface DocumentSnapshot {
+  version: 1; id: string; fingerprint: string; name: string; text: string;
+  // UTF-16 boundaries -> Affinity story positions. Interior surrogate boundaries are -1.
+  positions: number[]; glyphs: GlyphStyle[]; paragraphs: ParagraphStyle[];
+  selection: { begin: number; end: number }; frame: { width: number; height: number };
+  dpi: number; baselinePdf?: string; originalLines?: LineMeasurement[];
+  warnings: string[]; demo?: boolean;
+  languageHints?: {begin:number;end:number;language:string}[];
+  reflowBreaks?:number[];
+  target?: { documentId: string; nodeId: string; history: number };
+  rawBox?: { x: number; y: number; width: number; height: number };
+}
+export interface Adjustment { tracking: number; widthScale: number; fontScale: number }
+export interface LineMeasurement extends Adjustment {
+  begin: number; end: number; next: number; text: string; width: number;
+  available: number; x: number; y: number; height: number;
+  hyphen: boolean; paragraph: number; final: boolean;
+}
+export interface Candidate {
+  id: string; lines: LineMeasurement[]; score: number; changes: number;
+  status: 'estimated' | 'verified' | 'rejected'; reason?: string; pdf?: string;
+  options: OptimizerOptions;
+}
+export interface ApplyPatch {
+  snapshotId: string; fingerprint: string; candidate: Candidate;
+}
+export interface ApplyResult { message:string;snapshot:DocumentSnapshot|null }
+export interface Progress { stage: string; completed: number; total: number }
+export interface FontBinding { postscript: string; path: string; index: number }
+export interface SessionState { connected: boolean; busy: boolean; snapshot: DocumentSnapshot | null }
+export interface DesktopAPI {
+  state(): Promise<SessionState>;
+  connect(): Promise<SessionState>;
+  capture(): Promise<DocumentSnapshot>;
+  demo(): Promise<DocumentSnapshot>;
+  optimize(options: OptimizerOptions): Promise<Candidate[]>;
+  cancel(): Promise<void>;
+  apply(candidateId: string): Promise<ApplyResult>;
+  resetLineBreaks(): Promise<ApplyResult>;
+  addFont(): Promise<string | null>;
+  savePreset(name: string, options: OptimizerOptions): Promise<void>;
+  presets(): Promise<Record<string, OptimizerOptions>>;
+  readPdf(path: string): Promise<Uint8Array>;
+  onProgress(callback: (progress: Progress) => void): () => void;
+  onCandidates(callback: (candidates: Candidate[]) => void): () => void;
+  onConnection(callback:(connected:boolean)=>void):()=>void;
+}
+declare global { interface Window { flatterwerk: DesktopAPI } }

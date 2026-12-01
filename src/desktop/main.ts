@@ -1,0 +1,116 @@
+import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { join } from 'node:path';
+import { readFile, writeFile } from 'node:fs/promises';
+import { mkdirSync } from 'node:fs';
+import { Worker } from 'node:worker_threads';
+import type { Candidate, DocumentSnapshot, FontBinding, OptimizerOptions } from '../shared/types';
+import { validateOptions } from '../shared/options';
+import { AffinityService } from './affinity-service';
+import { selectDiverseCandidates } from '../core/diversity';
+import { previewLimiter } from '../core/intermediate';
+let window: BrowserWindow; let snapshot: DocumentSnapshot | null = null;
+let worker: Worker | null = null; let candidates: Candidate[] = []; const bindings: FontBinding[] = [];
+let affinity: AffinityService; let activeOperation = false; let cancelled = false;
+// Keep existing presets, font mappings and Chromium storage across the rename.
+const userData=process.env.LINE_BREAKER_USER_DATA||join(app.getPath('appData'),'flatterwerk');
+mkdirSync(userData,{recursive:true});app.setPath('userData',userData);
+app.setName('Line Breaker');
+const primaryInstance=app.requestSingleInstanceLock();
+if(!primaryInstance)app.quit();
+else app.on('second-instance',()=>{if(window&&!window.isDestroyed()){if(window.isMinimized())window.restore();window.show();window.focus();}});
+async function exclusive<T>(run:()=>Promise<T>):Promise<T>{
+  if(activeOperation)throw new Error('Wait for the current operation to finish.');
+  activeOperation=true;cancelled=false;
+  try{return await run();}finally{activeOperation=false;}
+}
+function checkCancelled(){if(cancelled)throw new Error('Operation cancelled.');}
+const presets: Record<string, OptimizerOptions> = {};
+function progress(stage: string, completed = 0, total = 1) { window.webContents.send('progress', { stage, completed, total }); }
+function demo(): DocumentSnapshot {
+  const text = 'Typography gives language a visible rhythm. A deliberate alternation of short and long lines can bring structure to a paragraph, while a quieter edge suits continuous reading. The best setting depends on the words, the typeface, and the space available.';
+  return { version: 1, id: 'demo', fingerprint: 'demo', name: 'A study in rhythm', text, positions: Array.from({ length: text.length + 1 }, (_, i) => i), glyphs: [{ begin: 0, end: text.length, family: 'Georgia', postscript: 'Georgia', style: 'Regular', size: 12, tracking: 0, scaleX: 1, scaleY: 1 }], paragraphs: [{ begin: 0, end: text.length, left: 0, right: 0, first: 0, leading: 17, before: 0, after: 0 }], selection: { begin: 0, end: text.length }, frame: { width: 270, height: 340 }, dpi: 72, warnings: ['Estimated study. Affinity verification is required before application.'], demo: true };
+}
+if(primaryInstance)app.whenReady().then(async () => {
+  affinity=new AffinityService(app.isPackaged?process.resourcesPath:app.getAppPath());
+  window = new BrowserWindow({ width: 1440, height: 1000, minWidth: 1050, minHeight: 700, title: process.env.FLATTERWERK_DEV_URL?'Line Breaker — Development':'Line Breaker', webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false } });
+  if(process.env.FLATTERWERK_DEV_URL)window.on('page-title-updated',event=>event.preventDefault());
+  affinity.client.onConnection=connected=>{if(!window.isDestroyed())window.webContents.send('connection',connected);};
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', event => event.preventDefault());
+  const settingsPath = join(app.getPath('userData'), 'settings.json');
+  try { const saved = JSON.parse(await readFile(settingsPath, 'utf8')); bindings.push(...saved.bindings); Object.assign(presets, saved.presets);affinity.loadControls(saved.controls); } catch { /* first launch */ }
+  const save = () => writeFile(settingsPath, JSON.stringify({ bindings, presets,controls:affinity.saveControls() }, null, 2));
+  const state=()=>({connected:affinity.connected,busy:activeOperation,snapshot});
+  ipcMain.handle('state', async () => {try{await affinity.connect();}catch{/* The sample remains usable when Affinity is closed. */}return state();});
+  ipcMain.handle('connect', async () => {await affinity.connect();return state();});
+  ipcMain.handle('capture', () => exclusive(async () => {
+    progress('Reading Affinity selection…');
+    const captured=await affinity.capture();checkCancelled();
+    progress('Finding fonts…');const {discoverFonts}=await import('./fonts');bindings.push(...await discoverFonts(captured.glyphs.map(g=>g.postscript),bindings));
+    await save();checkCancelled();snapshot=captured;candidates=[];
+    progress('Selection captured',1,1);return snapshot;
+  }));
+  ipcMain.handle('demo', () => exclusive(async () => { snapshot = demo();candidates=[]; const fontPath = join(process.env.WINDIR ?? 'C:/Windows', 'Fonts', 'georgia.ttf'); try { await readFile(fontPath); if (!bindings.some(b => b.postscript === 'Georgia')) bindings.push({ postscript: 'Georgia', path: fontPath, index: 0 }); } catch { /* Add font remains available */ } return snapshot; }));
+  ipcMain.handle('addFont', async () => {
+    const result = await dialog.showOpenDialog(window, { properties: ['openFile'], filters: [{ name: 'Font', extensions: ['ttf', 'otf', 'ttc'] }] }); if (result.canceled) return null;
+    const {openSync}=await import('fontkit');const parsed = openSync(result.filePaths[0]); const fonts = 'fonts' in parsed ? parsed.fonts : [parsed];
+    fonts.forEach((font, index) => { const old = bindings.findIndex(b => b.postscript === font.postscriptName); if (old >= 0) bindings.splice(old, 1); bindings.push({ postscript: font.postscriptName, path: result.filePaths[0], index }); }); await save(); return fonts.map(f => f.postscriptName).join(', ');
+  });
+  ipcMain.handle('optimize', async (_event, input) => exclusive(async () => {
+    if (!snapshot) throw new Error('Capture a frame or open a study first.');
+    const captured=snapshot;
+    const options = validateOptions(input);candidates=[];progress('Searching line breaks…');
+    const mayPreview=previewLimiter(options.previewUpdatesPerSecond);
+    const estimated=await new Promise<Candidate[]>((resolve, reject) => {
+      const active = new Worker(join(__dirname, 'worker.cjs'), { workerData: { snapshot, options, bindings } }); worker = active;
+      let settled = false;
+      active.on('message', async result => {
+        if(settled)return;
+        if(result.type==='progress'){if(!cancelled)progress(result.stage);return;}
+        if(result.type==='preview'){if(!cancelled&&mayPreview())window.webContents.send('candidates',[result.candidate]);return;}
+        settled = true; worker = null; await active.terminate(); if (result.error) reject(new Error(result.error)); else resolve(result.candidates);
+      });
+      active.once('error', error => { settled = true; worker = null; reject(error); });
+      active.once('exit', () => { if (!settled) { worker = null; reject(new Error('Search cancelled.')); } });
+    });
+    checkCancelled();
+    if(captured.demo){candidates=selectDiverseCandidates(estimated,3,captured.selection);progress(`${candidates.length} estimated candidates`,1,1);return candidates;}
+    const proposals=selectDiverseCandidates(estimated,20,captured.selection);
+    const verified:Candidate[]=[];let lastReason='No candidate fits within the selected limits.';
+    for(let i=0;i<proposals.length&&verified.length<3;i++){
+      checkCancelled();progress(`Verifying in Affinity ${i+1}/${proposals.length}`,i,proposals.length);
+      const checked=await affinity.verify(captured,proposals[i]);
+      if(checked.status==='verified'){verified.push(checked);checkCancelled();if(mayPreview())window.webContents.send('candidates',selectDiverseCandidates(verified,3,captured.selection));}else lastReason=checked.reason??lastReason;
+    }
+    checkCancelled();candidates=selectDiverseCandidates(verified,3,captured.selection);
+    if(!verified.length)throw new Error(`${lastReason} Try wider typography limits or enable explicit line breaks.`);
+    progress(`${candidates.length} verified candidates`,1,1);return candidates;
+  }));
+  ipcMain.handle('cancel', async () => {cancelled=true;await worker?.terminate();worker=null;progress('Cancelling…');});
+  ipcMain.handle('apply', (_event, id) => exclusive(async () => {
+    const candidate=candidates.find(c=>c.id===id);
+    if(!snapshot||snapshot.demo||!candidate||candidate.status!=='verified')throw new Error('Capture and verify an Affinity paragraph first.');
+    progress('Applying in Affinity…');await affinity.apply(snapshot,candidate);
+    const previous=snapshot;candidates=[];snapshot=null;
+    const first=previous.paragraphs.findIndex(p=>previous.selection.begin>=p.begin&&previous.selection.begin<p.end);
+    const last=previous.paragraphs.findIndex(p=>previous.selection.end-1>=p.begin&&previous.selection.end-1<p.end);
+    let message='Applied · Ready for another search';
+    try{snapshot=await affinity.capture(previous.target,{first,last});}catch(error){message=`Applied. Capture selection again: ${(error as Error).message}`;}
+    await save();progress(message,1,1);return {message,snapshot};
+  }));
+  ipcMain.handle('resetLineBreaks',()=>exclusive(async()=>{
+    if(!snapshot||snapshot.demo)throw new Error('Capture an Affinity text frame first.');
+    progress('Resetting line breaks…');
+    const reset=await affinity.resetLineBreaks(snapshot);
+    candidates=[];snapshot=null;
+    let message='Line breaks reset · Ready for another search';
+    try{snapshot=await affinity.capture(reset.target,reset.paragraphRange);}catch(error){message=`Line breaks reset. Capture selection again: ${(error as Error).message}`;}
+    await save();progress(message,1,1);return {message,snapshot};
+  }));
+  ipcMain.handle('presets', () => presets);
+  ipcMain.handle('savePreset', async (_event, name, input) => { if (typeof name !== 'string' || !name.trim() || name.length > 80 || ['__proto__', 'constructor', 'prototype'].includes(name)) throw new Error('Choose a preset name.'); presets[name] = validateOptions(input); await save(); });
+  ipcMain.handle('readPdf', (_event,path) => {if(typeof path!=='string')throw new Error('Invalid preview.');return affinity.readPdf(path);});
+  if (process.env.FLATTERWERK_DEV_URL) await window.loadURL(process.env.FLATTERWERK_DEV_URL); else await window.loadFile(join(__dirname, 'ui/index.html'));
+});
+app.on('window-all-closed', () => {void(async()=>{affinity?.client.close();await worker?.terminate();await affinity?.cleanup();app.quit();})();});
+if(process.env.FLATTERWERK_DEV_URL)process.on('message',message=>{if(message==='flatterwerk:restart'){const finish=()=>{if(activeOperation)setTimeout(finish,100);else app.quit();};finish();}});

@@ -1,0 +1,67 @@
+import { test, expect, _electron as electron } from '@playwright/test';
+import { AffinityClient } from '../../src/desktop/affinity-client';
+import { resolve } from 'node:path';
+import { fixtureSource } from '../affinity-fixture';
+test.skip(process.env.FLATTERWERK_LIVE!=='1','Requires a running Affinity MCP server.');
+test('capture → native preview → optimize → verify → apply works without an AI host',async({},testInfo)=>{
+  const control=new AffinityClient(resolve('scripts/affinity-mcp-bridge.mjs'));
+  let documentId='';
+  let app:Awaited<ReturnType<typeof electron.launch>>|undefined;
+  try{
+    await control.connect();documentId=(await control.execute<{id:string}>(fixtureSource,{})).id;
+    const env=Object.fromEntries(Object.entries(process.env).filter((entry):entry is[string,string]=>entry[1]!==undefined&&entry[0]!=='ELECTRON_RUN_AS_NODE'));
+    env.LINE_BREAKER_USER_DATA=testInfo.outputPath('profile');
+    app=await electron.launch({args:process.env.FLATTERWERK_EXECUTABLE?[]:['.'],executablePath:process.env.FLATTERWERK_EXECUTABLE,env});
+    const page=await app.firstWindow();
+    const external:string[]=[];
+    page.on('request',request=>{if(/^https?:/.test(request.url())&&!/^http:\/\/(127\.0\.0\.1|\[::1\]|localhost)/.test(request.url()))external.push(request.url());});
+    await page.getByRole('button',{name:'Capture selection',exact:true}).click();
+    await expect(page.getByRole('status')).toHaveText('Selection captured',{timeout:45000});
+    await expect(page.locator('.connection')).toHaveText('Affinity connected');
+    await expect(page.getByRole('img',{name:'Affinity-rendered text preview'})).toHaveCount(2);
+    await page.getByLabel('Rhythm',{exact:true}).selectOption('alternating');
+    await page.getByLabel('Flatterzone',{exact:true}).fill('20');
+    await page.evaluate(()=>{(window as any).searchPreviews=[];window.flatterwerk.onCandidates(c=>{const apply=[...document.querySelectorAll('button')].find(b=>b.textContent==='Apply in Affinity');(window as any).searchPreviews.push({status:c[0]?.status,applyDisabled:apply?.disabled});});});
+    await page.getByRole('button',{name:'Optimize paragraph',exact:true}).click();
+    await expect(page.getByRole('status')).toContainText('verified candidates',{timeout:60000});
+    await expect(page.getByRole('button',{name:'Apply in Affinity',exact:true})).toBeEnabled();
+    const previews=await page.evaluate(()=>(window as any).searchPreviews);
+    expect(previews.some((p:any)=>p.status==='estimated')).toBe(true);
+    expect(previews.some((p:any)=>p.status==='verified')).toBe(true);
+    expect(previews.every((p:any)=>p.applyDisabled)).toBe(true);
+    expect(await page.getByRole('alert').allTextContents()).toEqual([]);
+    const canvas=page.getByRole('img',{name:'Affinity-rendered text preview'}).first();
+    await expect(canvas).toHaveAttribute('data-rendered','true');
+    const darkFraction=await canvas.evaluate(element=>{
+      const c=element as HTMLCanvasElement;const data=c.getContext('2d')!.getImageData(0,0,c.width,c.height).data;
+      let dark=0;for(let i=0;i<data.length;i+=4)if(data[i]<100&&data[i+3]>200)dark++;
+      return dark/(c.width*c.height);
+    });
+    expect(darkFraction).toBeGreaterThan(.005);expect(darkFraction).toBeLessThan(.5);
+    await page.screenshot({path:'test-results/affinity-connected.png',fullPage:true});
+    await page.getByRole('button',{name:'Apply in Affinity',exact:true}).click();
+    await expect(page.getByRole('status')).toContainText('Applied',{timeout:30000});
+    await expect(page.getByLabel('Rhythm',{exact:true})).toBeEnabled();
+    await expect(page.getByRole('button',{name:'Optimize paragraph',exact:true})).toBeEnabled();
+    await page.getByLabel('Flatterzone',{exact:true}).fill('15');
+    await page.getByRole('button',{name:'Optimize paragraph',exact:true}).click();
+    await expect(page.getByRole('status')).toContainText('verified candidates',{timeout:60000});
+    expect(external).toEqual([]);
+    await page.getByRole('button',{name:'Reset line breaks',exact:true}).click();
+    await expect(page.getByRole('status')).toContainText('Line breaks reset',{timeout:30000});
+    await expect(page.getByRole('button',{name:'Optimize paragraph',exact:true})).toBeEnabled();
+    await expect(page.getByRole('group',{name:'Candidates'}).getByRole('button')).toHaveCount(0);
+    await page.screenshot({path:'test-results/line-breaks-reset.png',fullPage:true});
+    await page.getByRole('button',{name:'Reset settings',exact:true}).click();
+    await expect(page.getByLabel('Rhythm',{exact:true})).toHaveValue('natural');
+    await page.getByText('Hyphenation',{exact:true}).click();
+    await expect(page.getByLabel('Language',{exact:true})).toHaveValue('auto');
+    await expect(page.getByLabel('Language',{exact:true}).locator('option:checked')).toContainText('English');
+    await control.execute(fixtureSource,{undo:documentId});
+    await control.execute(fixtureSource,{undo:documentId});
+  }finally{
+    if(app)await app.close();
+    if(documentId)await control.execute(fixtureSource,{close:documentId});
+    control.close();
+  }
+});
