@@ -4,7 +4,7 @@ import { randomUUID,createHash } from 'node:crypto';
 import { AffinityClient } from './affinity-client';
 import { readPdfLines } from './pdf';
 import { verifyCandidate } from '../core/verification';
-import { scoreLine } from '../core/search';
+import { scoreLayout } from '../core/search';
 import type { Candidate, DocumentSnapshot } from '../shared/types';
 interface Applied { pdf:string;historyBefore:number;historyAfter:number;documentId:string;reflowBreaks:number[];text:string }
 export interface ReflowControls {hash:string;breaks:number[]}
@@ -52,7 +52,7 @@ export class AffinityService {
       // HarfBuzz proposes breaks; native metrics replace its estimates. The
       // final Apply check then compares Affinity against these verified widths.
       const checked=verifyCandidate(candidate,actual,snapshot,Infinity);
-      if(checked.status==='verified')checked.score=checked.lines.reduce((cost,line,i)=>cost+scoreLine(line,checked.lines.slice(0,i),candidate.options),0);
+      if(checked.status==='verified')checked.score=scoreLayout(checked.lines,candidate.options,snapshot.selection);
       return {...checked,pdf:result.pdf};
     }catch(error){return {...candidate,status:'rejected',reason:(error as Error).message};}
   }

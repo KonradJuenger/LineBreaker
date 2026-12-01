@@ -28,12 +28,12 @@ function prepareScore(previous:LineMeasurement[],paragraph:number,o:OptimizerOpt
 export function scoreLine(line: LineMeasurement, previous: LineMeasurement[], o: OptimizerOptions,prepared?:ScoringContext): number {
   const ratio = line.width / line.available;
   if (ratio > 1.0001) return Infinity;
-  let cost = line.hyphen ? 2.5 : 0;
+  let cost = (line.hyphen ? 2.5 : 0) + (line.final ? 0 : 1.2);
   if(line.hyphen){let streak=prepared?.hyphens??0;if(!prepared)for(let i=previous.length-1;i>=0&&previous[i].paragraph===line.paragraph&&previous[i].hyphen;i--)streak++;cost+=40*streak*streak;}
   cost += Math.abs(line.tracking) / 15 + Math.abs(line.widthScale - 1) * 80 + Math.abs(line.fontScale - 1) * 100;
-  if (line.final && !o.includeFinal) return cost + Math.max(0, 0.3 - ratio) * 30;
+  if (line.final && !o.includeFinal) return cost + (previous.at(-1)?.paragraph === line.paragraph ? 100 * Math.max(0, .35 - ratio) ** 2 : 0);
   const local = prepared?.local??previous.filter(l => l.paragraph === line.paragraph);
-  cost += 50 * Math.max(0, 1 - o.zone - ratio) ** 2;
+  cost += 130 * Math.max(0, 1 - o.zone - ratio) ** 2;
   if(o.rhythm==='alternating'){
     // Compare the two complete phase costs, rather than choosing an easy target per line.
     let shortFirst=prepared?.shortFirst??0,longFirst=prepared?.longFirst??0;
@@ -50,101 +50,185 @@ export function scoreLine(line: LineMeasurement, previous: LineMeasurement[], o:
   if (local.length) cost += Math.abs(line.tracking - local.at(-1)!.tracking) / 40;
   return cost;
 }
+export function scoreLayout(lines:LineMeasurement[],options:OptimizerOptions,selection:DocumentSnapshot['selection']):number {
+  return lines.reduce((score,line,index)=>line.begin<selection.begin||line.begin>=selection.end?score:score+scoreLine(line,lines.slice(0,index),options),0);
+}
 export function adjustments(o: OptimizerOptions): Adjustment[] {
   const values = (l: typeof o.tracking, normal: number) => l.enabled ? [...new Set([l.min, (l.min + l.max) / 2, l.max, Math.max(l.min, Math.min(l.max, normal))])] : [normal];
   return values(o.tracking, 0).flatMap(tracking => values(o.widthScale, 1).flatMap(widthScale => values(o.fontScale, 1).map(fontScale => ({ tracking, widthScale, fontScale }))));
 }
 export function optimize(snapshot: DocumentSnapshot, options: OptimizerOptions, measure: Measure, divisions: Map<number, boolean> = new Map(), avoidBreaks?:ReadonlySet<number>,onCandidate?:(candidate:Candidate)=>void,observer?:SearchObserver): Candidate[] {
   const o = validateOptions(options);
-  type State = { pos: number; lines: LineMeasurement[]; score: number; hyphens: number; y: number;key:string };
-  const neutral = { tracking: 0, widthScale: 1, fontScale: 1 };
-  let states: State[] = [{ pos: 0, lines: [], score: 0, hyphens: 0, y: 0,key:'' }];
-  const completed: State[] = [];
-  let bestCompleted:State|undefined,lastReported=Infinity;
-  const candidate=(s:State,id:string):Candidate=>({id,lines:s.lines,score:s.lines.reduce((cost,line,index)=>cost+scoreLine(line,s.lines.slice(0,index),o),0),changes:s.lines.filter(l=>l.tracking!==0||l.fontScale!==1||l.widthScale!==1||l.hyphen).length,status:'estimated',options:o});
+  const typography = adjustments(o);
+  type Move = {line:LineMeasurement; style:number};
+  type State = {lines:LineMeasurement[]; score:number; y:number; style:number; key:string};
+  const initial:State={lines:[],score:0,y:0,style:-1,key:''};
+  const expectedLines=o.preserveLineCount?snapshot.originalLines?.length:undefined;
+  if(o.preserveLineCount&&expectedLines===undefined)return [];
+  const active=(line:LineMeasurement)=>line.begin>=snapshot.selection.begin&&line.begin<snapshot.selection.end;
+  const original=new Map(snapshot.originalLines?.map(line=>[line.begin,line]));
+  const complete=new Map<string,State>();
+  const measureCache=new Map<number,Move[]>();
+  const paragraphAt=new Map<number,number>();
+  const divisionsByEnd=new Map(divisions);
+  const breaks=new Set<number>([snapshot.text.length]);
   let comparisons=0,visited=0,depth=0,layouts=0;
-  let trial:State|undefined,lastTrial:State|undefined;
+  let previewScore=Infinity;
+  let frontier:State|undefined,shownFrontier:State|undefined;
   const maySample=observer?.sample??previewLimiter(o.previewUpdatesPerSecond||2);
-  function checkpoint(summary=false){
-    if(!observer||(!summary&&!maySample()))return;
+  function progress(force=false){
+    if(!observer||(!force&&!maySample()))return;
     observer.progress?.({line:depth,visited,total:snapshot.text.length,comparisons,layouts});
-    if(!summary&&o.previewUpdatesPerSecond>0&&observer.explore&&trial&&trial!==lastTrial){
-      lastTrial=trial;
-      observer.explore({...candidate(trial,'exploring'),partial:true});
+    if(!force&&!complete.size&&o.previewUpdatesPerSecond>0&&observer.explore&&frontier&&frontier!==shownFrontier){
+      shownFrontier=frontier;
+      observer.explore({...toCandidate(frontier,'exploring'),partial:true});
     }
   }
-  function prune(bucket:State[],includeTypography=true){const seen=new Set<string>();return bucket.sort((a,b)=>a.score-b.score).filter(s=>{const last=s.lines.at(-1);const key=s.key+(includeTypography&&!o.perLine&&last?`|${last.tracking}:${last.widthScale}:${last.fontScale}`:'');if(seen.has(key))return false;seen.add(key);return true;}).slice(0,100);}
-  function enqueue(state:State,buckets:Map<number,State[]>){visited=Math.max(visited,state.pos);const bucket=buckets.get(state.pos)??[];bucket.push(state);if(bucket.length>=400)bucket.splice(0,bucket.length,...prune(bucket));buckets.set(state.pos,bucket);}
-  function complete(state:State){layouts++;visited=Math.max(visited,state.pos);completed.push(state);if(!bestCompleted||state.score<bestCompleted.score)bestCompleted=state;if(completed.length>=400)completed.splice(0,completed.length,...prune(completed,false));}
-  const sizes=new Map<string,number>();
-  checkpoint(true);
-  const breaks = new Set<number>([snapshot.text.length]);
-  divisions=new Map(divisions);
-  for (const match of snapshot.text.matchAll(/[ \n\u2028\u00ad]/g)) {if(match[0]==='\u00ad'){if(o.hyphenate){breaks.add(match.index);divisions.set(match.index,true);}}else breaks.add(match.index);}
-  for (const pos of divisions.keys()) breaks.add(pos);
-  // PDF/native line ranges end at the last visible character. Keep trailing
-  // spaces in the story, but consume them through `next`, not the visible end.
-  const ends = [...new Set([...breaks].map(end=>{while(end>0&&snapshot.text[end-1]===' ')end--;return end;}))].sort((a, b) => a - b);
-  for (let iteration = 0; states.length && iteration < 500; iteration++) {
-    depth=iteration+1;
-    const buckets = new Map<number, State[]>();
-    for (const s of states) {
-      const paragraphIndex = snapshot.paragraphs.findIndex(p => s.pos >= p.begin && s.pos < p.end);
-      const p = snapshot.paragraphs[paragraphIndex] ?? snapshot.paragraphs.at(-1)!;
-      const first = s.pos === p.begin;
-      const available = snapshot.frame.width - p.left - p.right - (first ? p.first : 0);
-      const locked = s.pos < snapshot.selection.begin || s.pos >= snapshot.selection.end;
-      if(locked&&snapshot.originalLines){
-        const original=snapshot.originalLines.find(l=>l.begin===s.pos);
-        if(original){
-          const nextState={pos:original.next,lines:[...s.lines,{...original,y:s.y}],score:s.score,hyphens:original.hyphen?s.hyphens+1:0,y:s.y+original.height,key:`${s.key},${original.end}:${original.hyphen?1:0}`};
-          if(nextState.pos>=snapshot.text.length)complete(nextState);
-          else enqueue(nextState,buckets);
-        }
-        continue;
+  function toCandidate(state:State,id:string):Candidate{
+    const lines=state.lines;
+    return {id,lines,score:scoreLayout(lines,o,snapshot.selection),changes:lines.filter(line=>active(line)&&(line.tracking!==0||line.fontScale!==1||line.widthScale!==1||line.hyphen)).length,status:'estimated',options:o};
+  }
+  function record(state:State){
+    layouts++;
+    const prior=complete.get(state.key);
+    if(!prior||state.score<prior.score)complete.set(state.key,state);
+    if(complete.size>200){
+      const keep=[...complete.values()].sort((a,b)=>a.score-b.score).slice(0,100);
+      complete.clear();
+      for(const path of keep)complete.set(path.key,path);
+    }
+  }
+
+  // Native/PDF ranges end at the last visible character. `next` consumes spaces and breaks.
+  for(const match of snapshot.text.matchAll(/[ \n\u2028\u00ad]/g)){
+    if(match[0]==='\u00ad'){
+      if(!o.hyphenate)continue;
+      divisionsByEnd.set(match.index,true);
+    }
+    breaks.add(match.index);
+  }
+  if(o.hyphenate)for(const end of divisionsByEnd.keys())breaks.add(end);
+  const ends=[...new Set([...breaks].map(end=>{
+    while(end>0&&snapshot.text[end-1]===' ')end--;
+    return end;
+  }))].sort((a,b)=>a-b);
+  const boundaries=ends.map(end=>{
+    const hyphen=o.hyphenate&&divisionsByEnd.get(end)===true;
+    let next=end;
+    if(hyphen){if(snapshot.text[next]==='\u00ad')next++;}
+    else{
+      while(snapshot.text[next]===' ')next++;
+      if(/[\n\u2028]/.test(snapshot.text[next]??''))next++;
+    }
+    return {end,next,hyphen};
+  });
+  const positions=[...new Set([0,...boundaries.map(b=>b.next),...[...original.values()].map(l=>l.next)])].sort((a,b)=>a-b);
+  function getMoves(begin:number):Move[]{
+    const cached=measureCache.get(begin);
+    if(cached)return cached;
+    const paragraph=snapshot.paragraphs.findIndex(p=>begin>=p.begin&&begin<p.end);
+    paragraphAt.set(begin,paragraph);
+    const p=snapshot.paragraphs[paragraph];
+    const moves:Move[]=[];
+    measureCache.set(begin,moves);
+    if(!p)return moves;
+    if(begin<snapshot.selection.begin||begin>=snapshot.selection.end){
+      const line=original.get(begin);
+      if(line)moves.push({line,style:-1});
+      return moves;
+    }
+    const first=begin===p.begin;
+    const x=p.left+(first?p.first:0);
+    const available=snapshot.frame.width-x-p.right;
+    if(available<=0)return moves;
+    const forced=snapshot.text.slice(begin,p.end).search(/[\n\u2028]/);
+    const boundary=forced<0?snapshot.text.length:begin+forced;
+    for(const {end,next,hyphen} of boundaries){
+      if(end<=begin)continue;
+      if(end>boundary)break;
+      const final=!hyphen&&next>=boundary;
+      const size=Math.max(10,...snapshot.glyphs.filter(g=>g.begin<end&&g.end>begin).map(g=>g.size));
+      const text=snapshot.text.slice(begin,end).replaceAll('\u00ad','')+(hyphen?'-':'');
+      for(const [style,adjustment] of typography.entries()){
+        comparisons++;
+        const width=measure(begin,end,hyphen,adjustment);
+        if(width>available+0.001||width<0||!Number.isFinite(width))continue;
+        const height=Math.max(p.leading,size*adjustment.fontScale*1.2);
+        moves.push({style,line:{...adjustment,begin,end,next,text,width,available,x,y:0,height,final,hyphen,paragraph}});
       }
-      const variants = locked ? [neutral] : o.perLine ? adjustments(o) : s.lines.filter(l => l.paragraph === paragraphIndex).length ? [s.lines.at(-1)!] : adjustments(o);
-      const scoring=prepareScore(s.lines,paragraphIndex,o);
-      const forced = snapshot.text.slice(s.pos).search(/[\n\u2028]/);
-      const boundary = forced < 0 ? snapshot.text.length : s.pos + forced;
-      for (const end of ends) {
-        if (end <= s.pos || end > boundary) continue;
-        const hyphen = divisions.get(end) === true;
-        if (hyphen && (!o.hyphenate || locked || (first?0:s.hyphens) >= o.maxHyphens)) continue;
-        let next = hyphen&&snapshot.text[end]==='\u00ad'?end+1:end;
-        if (!hyphen) { while (snapshot.text[next] === ' ') next++; if (/[\n\u2028]/.test(snapshot.text[next] ?? 'x')) next++; }
-        const final = !hyphen && next >= boundary;
-        for (const adj of variants) {
-          if((++comparisons&127)===0)checkpoint();
-          const width = measure(s.pos, end, hyphen, adj);
-          if (width > available + 0.001) continue;
-          const sizeKey=`${s.pos}:${end}`;
-          let size=sizes.get(sizeKey);if(size===undefined){size=Math.max(...snapshot.glyphs.filter(g => g.begin < end && g.end > s.pos).map(g => g.size), 10);sizes.set(sizeKey,size);}
-          const height = Math.max(p.leading, size * adj.fontScale * 1.2);
-          const y = s.y + (first ? p.before : 0);
-          if (y + height > snapshot.frame.height + 0.001) continue;
-          const line: LineMeasurement = { ...adj, begin: s.pos, end, next, text: snapshot.text.slice(s.pos, end).replaceAll('\u00ad', '') + (hyphen ? '-' : ''), width, available, x: p.left + (first ? p.first : 0), y, height, final, hyphen, paragraph: paragraphIndex };
-          const novelty=(avoidBreaks?.has(end) && !final) ? 0.8 : 0;
-          const state = { pos: next, lines: [...s.lines, line], score: s.score + scoreLine(line, s.lines, o,scoring)+novelty, hyphens: hyphen ? s.hyphens + 1 : 0, y: y + height + (final ? p.after : 0),key:`${s.key},${end}:${hyphen?1:0}` };
-          if (locked && snapshot.originalLines && !snapshot.originalLines.some(l => l.begin === line.begin && l.end === line.end)) continue;
-          trial=state;
-          if (next >= snapshot.text.length) {
-            if (!o.preserveLineCount || state.lines.length === snapshot.originalLines?.length) complete(state);
-          } else {
-            enqueue(state,buckets);
+      if((comparisons&127)<typography.length)progress();
+    }
+    return moves;
+  }
+
+  // Preserve the best-scoring paths and the shortest-height path for each constrained group.
+  function prune(paths:State[],limit:number):State[]{
+    const groups=new Map<string,{best:State[];lowest:State;seen:Set<string>}>();
+    paths.sort((a,b)=>a.score-b.score);
+    for(const path of paths){
+      const last=path.lines.at(-1);
+      const staysInParagraph=last&&last.next<snapshot.paragraphs[last.paragraph].end;
+      const groupKey=`${expectedLines===undefined?'':path.lines.length}/${!o.perLine&&staysInParagraph?path.style:''}`;
+      const identity=path.key;
+      let group=groups.get(groupKey);
+      if(!group){group={best:[],lowest:path,seen:new Set()};groups.set(groupKey,group);}
+      if(path.y<group.lowest.y)group.lowest=path;
+      if(group.best.length>=limit||group.seen.has(identity))continue;
+      group.seen.add(identity);group.best.push(path);
+    }
+    return [...groups.values()].flatMap(({best,lowest})=>best.includes(lowest)?best:[...best,lowest]);
+  }
+  function pass(limit:number){
+    const pending=new Map<number,State[]>([[0,[initial]]]);
+    for(const begin of positions){
+      const paths=pending.get(begin);
+      if(!paths)continue;
+      pending.delete(begin);
+      const moves=getMoves(begin);
+      const paragraph=paragraphAt.get(begin)!;
+      const p=snapshot.paragraphs[paragraph];
+      if(!p||!moves.length)continue;
+      const survivors=prune(paths,limit);
+      if(observer?.explore&&!complete.size&&survivors[0]?.lines.length)frontier=survivors[0];
+      for(const state of survivors){
+        const scoring=prepareScore(state.lines,paragraph,o);
+        const locked=begin<snapshot.selection.begin||begin>=snapshot.selection.end;
+        const sameParagraph=scoring.local.length>0;
+        for(const {line,style} of moves){
+          comparisons++;
+          if((comparisons&127)===0)progress();
+          if(!locked&&!o.perLine&&sameParagraph&&state.style!==style)continue;
+          if(line.hyphen&&!locked&&scoring.hyphens>=o.maxHyphens)continue;
+          const count=state.lines.length+1;
+          if(count>(expectedLines??500)||(count===expectedLines&&line.next<snapshot.text.length))continue;
+          const y=state.y+(begin===p.begin?p.before:0);
+          if(y+line.height>snapshot.frame.height+0.001)continue;
+          const cost=locked?0:scoreLine(line,state.lines,o,scoring)+(avoidBreaks?.has(line.end)&&!line.final ? .8 : 0);
+          const next={lines:[...state.lines,{...line,y}],score:state.score+cost,y:y+line.height+(line.next>=p.end?p.after:0),style,key:`${state.key},${line.end}:${line.hyphen?1:0}`};
+          visited=Math.max(visited,line.next);depth=Math.max(depth,count);
+          if(line.next>=snapshot.text.length){
+            if(expectedLines===undefined||count===expectedLines)record(next);
+          }else{
+            const bucket=pending.get(line.next)??[];
+            bucket.push(next);
+            pending.set(line.next,bucket.length>=limit*12&&bucket.length%Math.max(32,limit*4)===0?prune(bucket,limit):bucket);
           }
         }
       }
     }
-    states = [...buckets.values()].flatMap(bucket=>prune(bucket));
-    if (states.length > 3000) states = states.sort((a, b) => a.score - b.score).slice(0, 3000);
-    if(onCandidate&&bestCompleted&&bestCompleted.score<lastReported){lastReported=bestCompleted.score;onCandidate(candidate(bestCompleted,'intermediate'));}
-    checkpoint();
   }
-  checkpoint(true);
-  const seen = new Set<string>();
-  return completed.sort((a, b) => a.score - b.score).filter(s => {
-    const signature = s.lines.map(l => `${l.end}:${l.hyphen}`).join(',');
-    if (seen.has(signature)) return false; seen.add(signature); return true;
-  }).slice(0, 100).map((s,i)=>candidate(s,`candidate-${i}`)).sort((a,b)=>a.score-b.score);
+  function publish(){
+    if(!onCandidate||!complete.size)return;
+    const best=[...complete.values()].reduce((a,b)=>a.score<=b.score?a:b);
+    const candidate=toCandidate(best,'intermediate');
+    if(candidate.score<previewScore){previewScore=candidate.score;onCandidate(candidate);}
+  }
+  progress(true);
+  pass(2);
+  publish();
+  pass(20);
+  publish();
+  progress(true);
+  return [...complete.values()].sort((a,b)=>a.score-b.score).slice(0,100)
+    .map((state,index)=>toCandidate(state,`candidate-${index}`)).sort((a,b)=>a.score-b.score);
 }

@@ -11,31 +11,20 @@ test('opens a study, searches real fonts, and exposes mechanical Flatterzone con
     await page.getByLabel('Rhythm', { exact: true }).selectOption('alternating');
     await page.getByLabel('Flatterzone', { exact: true }).fill('20');
     await expect(page.getByLabel('Flatterzone millimeters')).toHaveValue('19');
-    await page.emulateMedia({reducedMotion:'reduce'});
-    const observedCadence=await page.evaluateHandle(()=>{
-      const observed={partial:0,redrawn:0,progress:0};
-      const result=document.querySelectorAll('.preview-surface')[1];
-      let previous='';
-      window.flatterwerk.onCandidates(batch=>{if(batch[0]?.partial)observed.partial++;});
-      window.flatterwerk.onProgress(update=>{if(update.stats)observed.progress++;});
-      new MutationObserver(()=>{
-        const layout=result.textContent??'';
-        if(layout!==previous&&document.querySelector('[data-state=exploring]'))observed.redrawn++;
-        previous=layout;
-      }).observe(result,{childList:true,subtree:true,characterData:true});
-      return observed;
-    });
     await page.evaluate(()=>{(window as any).intermediates=[];(window as any).searchStages=[];window.flatterwerk.onCandidates(c=>{(window as any).intermediates.push(c);});window.flatterwerk.onProgress(p=>{(window as any).searchStages.push(p.stage);});});
     await page.getByRole('button', { name: 'Optimize paragraph' }).click();
     await expect(page.getByRole('status')).toContainText('estimated candidates', { timeout: 60000 });
     await expect(page.getByRole('button', { name: 'Apply in Affinity' })).toBeDisabled();
     await expect(page.getByLabel('Updates per second',{exact:true})).toHaveValue('12');
-    const cadence=await observedCadence.jsonValue();
-    expect(cadence.partial).toBeGreaterThan(3);
-    expect(cadence.redrawn).toBeGreaterThan(cadence.partial*.6);
-    expect(cadence.progress).toBeGreaterThanOrEqual(cadence.partial);
-    const previews=await page.evaluate(()=>(window as any).intermediates);
-    expect(previews.some((batch:any[])=>batch[0]?.partial)).toBe(true);expect(previews.length).toBeGreaterThan(0);expect(previews[0][0].status).toBe('estimated');expect(previews[0][0].options.rhythm).toBe('alternating');
+    const previews=await page.evaluate(()=>(window as any).intermediates as import('../../src/shared/types').Candidate[][]);
+    expect(previews.length).toBeGreaterThan(0);
+    const sourceLength=(await page.locator('.sample-text').first().textContent())!.length;
+    for(const [preview] of previews){
+      expect(preview.status).toBe('estimated');
+      expect(preview.options.rhythm).toBe('alternating');
+      if(preview.partial)expect(preview.lines.at(-1)!.next).toBeLessThan(sourceLength);
+      else expect(preview.lines.at(-1)?.next).toBe(sourceLength);
+    }
     await expect(page.getByRole('img',{name:'Line lengths as a percentage of available width'})).toBeVisible();
     expect(await page.locator('.line-profile circle[data-line]').count()).toBe(await page.locator('.line-table tbody tr').count());
     const stages=await page.evaluate(()=>(window as any).searchStages as string[]);
@@ -56,9 +45,11 @@ test('opens a study, searches real fonts, and exposes mechanical Flatterzone con
     expect(await page.evaluate(()=>(window as any).intermediates)).toHaveLength(0);
     await expect(page.getByRole('group',{name:'Candidates'}).getByRole('button').first()).toBeVisible();
     await page.getByRole('button',{name:'Optimize paragraph',exact:true}).click();
+    await expect(page.getByRole('progressbar',{name:'Search in progress'})).toBeVisible();
     await page.getByRole('button',{name:'Cancel search',exact:true}).click();
     await expect(page.getByRole('button',{name:'Optimize paragraph',exact:true})).toBeEnabled();
     await expect(page.getByLabel('Rhythm',{exact:true})).toBeEnabled();
+    await expect(page.getByRole('progressbar',{name:'Search in progress'})).toHaveCount(0);
     await page.setViewportSize({width:1050,height:700});await expect(page.getByRole('definition').first()).toBeVisible();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth)).toBe(true);
     await page.screenshot({path:'test-results/desktop-compact.png',fullPage:true});

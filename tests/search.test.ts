@@ -1,9 +1,17 @@
 import { describe, expect, it,vi } from 'vitest';
-import { optimize, target,scoreLine } from '../src/core/search';
+import { optimize, target,scoreLine,scoreLayout } from '../src/core/search';
 import { DEFAULTS, validateOptions } from '../src/shared/options';
 import type { DocumentSnapshot,LineMeasurement } from '../src/shared/types';
 const text = 'Small lines and larger lines form a rhythm with words and spaces between them.';
 const snapshot: DocumentSnapshot = { version:1,id:'test',fingerprint:'test',name:'test',text,positions:Array.from({length:text.length+1},(_,i)=>i),glyphs:[{begin:0,end:text.length,family:'test',postscript:'test',style:'',size:10,tracking:0,scaleX:1,scaleY:1}],paragraphs:[{begin:0,end:text.length,left:0,right:0,first:0,leading:12,before:0,after:0}],selection:{begin:0,end:text.length},frame:{width:100,height:300},dpi:72,warnings:[] };
+function inputFor(text:string,width:number,height=300):DocumentSnapshot{
+  let end=0;
+  const paragraphs=[...text.matchAll(/[^\n]+\n?/g)].map(match=>{
+    const begin=end;end+=match[0].length;return {...snapshot.paragraphs[0],begin,end};
+  });
+  return {...snapshot,text,positions:Array.from({length:text.length+1},(_,i)=>i),glyphs:[{...snapshot.glyphs[0],end:text.length}],paragraphs,selection:{begin:0,end:text.length},frame:{width,height}};
+}
+const fixed={enabled:false,min:0,max:0};
 describe('rhythm search',()=>{
   it('uses the inner and outer edges of the zone for short and long lines',()=>{const o={...DEFAULTS,rhythm:'short-long' as const,zone:.2};expect(target(o,0,100)).toBe(80);expect(target(o,1,100)).toBe(100);});
   it('covers the source without overflowing or exceeding allowed adjustments',()=>{const results=optimize(snapshot,DEFAULTS,(a,b,_h,adj)=>(b-a)*5+adj.tracking*.01);expect(results.length).toBeGreaterThan(0);for(const c of results){expect(c.lines[0].begin).toBe(0);expect(c.lines.at(-1)!.next).toBe(text.length);expect(c.lines.every(l=>l.width<=l.available&&l.tracking>=-10&&l.tracking<=10)).toBe(true);for(let i=1;i<c.lines.length;i++)expect(c.lines[i].begin).toBe(c.lines[i-1].next);}});
@@ -20,7 +28,7 @@ describe('rhythm search',()=>{
     const line={width:100,available:100,tracking:0,widthScale:1,fontScale:1,hyphen:false,final:false} as LineMeasurement;
     const lines=[100,80,100,80,100,80].map((width,i)=>({...line,width,paragraph:i<3?0:1}));
     const total=(rhythm:'alternating'|'short-long'|'long-short',items=lines)=>items.reduce((sum,l,i)=>sum+scoreLine(l,items.slice(0,i),{...DEFAULTS,rhythm,zone:.2}),0);
-    expect(total('alternating')).toBe(0);
+    expect(total('alternating')).toBeCloseTo(7.2);
     expect(total('short-long')).toBeGreaterThan(0);expect(total('long-short')).toBeGreaterThan(0);
     const mixed=[100,91,79,98].map(width=>({...line,width,paragraph:0}));
     expect(total('alternating',mixed)).toBeCloseTo(Math.min(total('short-long',mixed),total('long-short',mixed)));
@@ -59,16 +67,52 @@ describe('rhythm search',()=>{
       for(let i=1;i<c.lines.length;i++)expect(c.lines[i].begin).toBe(c.lines[i-1].next);
     }
   });
-  it('samples genuine partial search paths without changing final layouts',()=>{
-    let time=0;const clock=vi.spyOn(Date,'now').mockImplementation(()=>time);
-    const trials:ReturnType<typeof optimize>[number][]=[];
-    try{
-      const measure=(a:number,b:number)=>{time+=2;return(b-a)*5;};
-      const results=optimize(snapshot,DEFAULTS,measure,new Map(),undefined,undefined,{explore:c=>trials.push(c)});
-      expect(trials.length).toBeGreaterThan(0);expect(trials.some(c=>c.lines.at(-1)!.next<text.length)).toBe(true);
-      for(const trial of trials){expect(trial.partial).toBe(true);expect(trial.status).toBe('estimated');for(let i=1;i<trial.lines.length;i++)expect(trial.lines[i].begin).toBe(trial.lines[i-1].next);}
-      expect(results).toEqual(optimize(snapshot,DEFAULTS,measure));expect(results.every(c=>!c.partial)).toBe(true);
-      const disabled:typeof trials=[];optimize(snapshot,{...DEFAULTS,previewUpdatesPerSecond:0},measure,new Map(),undefined,undefined,{explore:c=>disabled.push(c)});expect(disabled).toHaveLength(0);
-    }finally{clock.mockRestore();}
+  it.each(['natural','alternating','short-long','long-short','custom'] as const)('matches exhaustive search on small %s paragraphs',rhythm=>{
+    for(let seed=1;seed<=24;seed++){
+      const words=Array.from({length:8},(_,i)=>String.fromCharCode(97+i).repeat(1+(seed*(i+3)+i*i)%7));
+      const input=inputFor(words.join(' '),12+seed%9);
+      const options={...DEFAULTS,rhythm,hyphenate:false,tracking:fixed,zone:.2+seed%4*.05,includeFinal:seed%2===0};
+      let minimum=Infinity;
+      const scan=(index:number,offset:number,lines:LineMeasurement[])=>{
+        if(index===words.length){minimum=Math.min(minimum,scoreLayout(lines,options,input.selection));return;}
+        for(let last=index;last<words.length;last++){
+          const value=words.slice(index,last+1).join(' ');
+          const width=value.length;if(width>input.frame.width)break;
+          const end=offset+value.length,final=last===words.length-1;
+          const next=end+(final?0:1);
+          scan(last+1,next,[...lines,{begin:offset,end,next,text:value,width,available:input.frame.width,x:0,y:lines.length*12,height:12,hyphen:false,paragraph:0,final,tracking:0,widthScale:1,fontScale:1}]);
+        }
+      };
+      scan(0,0,[]);
+      expect(optimize(input,options,(a,b)=>b-a)[0]?.score,`seed ${seed}`).toBeCloseTo(minimum,8);
+    }
+  });
+  it('fills natural lines and keeps the short line required by a long next word',()=>{
+    const regular=inputFor('four four four four four four four four four four four four',15);
+    const constrained=inputFor('tiny extraordinary last',13);
+    const options={...DEFAULTS,hyphenate:false,tracking:fixed};
+    const regularBest=optimize(regular,options,(a,b)=>b-a)[0];
+    expect(regularBest.lines.map(l=>l.width)).toEqual([14,14,14,14]);
+    expect(optimize(constrained,options,(a,b)=>b-a)[0].lines.map(l=>l.text)).toEqual(['tiny','extraordinary','last']);
+  });
+  it('keeps the original line count and locked paragraphs with a tight height',()=>{
+    const input=inputFor('aaaa aaaa aaaa aaaa aaaa\nunchanged',14,36);
+    const options={...DEFAULTS,hyphenate:false,tracking:fixed};
+    const baseline=optimize(input,options,(a,b)=>b-a)[0];
+    input.selection.end=input.paragraphs[0].end;
+    input.originalLines=baseline.lines;
+    const results=optimize(input,{...options,preserveLineCount:true},(a,b)=>b-a);
+    expect(results.length).toBeGreaterThan(0);
+    for(const result of results){expect(result.lines).toHaveLength(3);expect(result.lines.at(-1)).toMatchObject({text:'unchanged',paragraph:1});}
+  });
+  it('shapes each offset, break and adjustment at most once across the staged search',()=>{
+    const measured=new Set<string>();
+    const input=inputFor((text+' ').repeat(8).trim(),90,1200);
+    const results=optimize(input,DEFAULTS,(a,b,h,adjustment)=>{
+      const key=`${a}/${b}/${h}/${adjustment.tracking}`;
+      expect(measured.has(key)).toBe(false);measured.add(key);
+      return(b-a)*5+adjustment.tracking*.01;
+    });
+    expect(results.length).toBeGreaterThan(0);
   });
 });

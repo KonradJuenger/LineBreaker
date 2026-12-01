@@ -70,6 +70,7 @@ function App() {
       <div className="preview-panel">
         <div className="preview-heading">
           <h3>Result</h3>
+          {searching&&<span className="search-activity" role="progressbar" aria-label="Search in progress" />}
           {candidate&&<small>{candidate.lines.length} lines</small>}
           {snapshot&&<span className="badge" data-state={candidate?.partial?'exploring':candidate?.status??'captured'}>{candidate?.partial?'Exploring':candidate?.status==='verified'?'Verified':candidate||snapshot.demo?'Estimated':'Captured'}</span>}
         </div>

@@ -19,6 +19,7 @@ export async function makeMeasure(snapshot: DocumentSnapshot, bindings: FontBind
   // Keep the intrinsic width and tracking contribution, rather than shaping
   // the same fragment again for every combination of search settings.
   const cache = new Map<string, {width:number;tracking:number}>();
+  const buffer=hb.createBuffer();
   return { measure(begin, end, hyphen, adjustment) {
     const key = `${begin}:${end}:${hyphen?1:0}`;
     const cached=cache.get(key);
@@ -30,16 +31,16 @@ export async function makeMeasure(snapshot: DocumentSnapshot, bindings: FontBind
       // HarfBuzz serializes an empty buffer as an empty string, not JSON.
       if (!text.length) continue;
       const { font, face } = fonts.get(style.postscript)!;
-      const buffer = hb.createBuffer();
-      try {
-        buffer.addText(text); buffer.guessSegmentProperties(); hb.shape(font, buffer);
-        const glyphs = buffer.json();
-        if (glyphs.some((g: any) => g.g === 0)) throw new Error(`Missing glyph in ${style.postscript}; font fallback is not supported.`);
-        const spaces=Math.max(0,[...text].length-1);
-        width += (glyphs.reduce((sum: number, g: any) => sum + g.ax, 0) / face.upem * style.size + spaces*style.tracking/1000*style.size)*style.scaleX;
-        tracking+=spaces/1000*style.size*style.scaleX;
-      } finally { buffer.destroy(); }
+      buffer.reset();
+      buffer.addText(text); buffer.guessSegmentProperties(); hb.shape(font, buffer);
+      const glyphs = buffer.getGlyphInfos() as {codepoint:number}[];
+      if (glyphs.some(glyph=>glyph.codepoint===0)) throw new Error(`Missing glyph in ${style.postscript}; font fallback is not supported.`);
+      const positions=buffer.getGlyphPositions() as {x_advance:number}[];
+      const advance=positions.reduce((sum,glyph)=>sum+glyph.x_advance,0);
+      const spaces=Math.max(0,[...text].length-1);
+      width += (advance / face.upem * style.size + spaces*style.tracking/1000*style.size)*style.scaleX;
+      tracking+=spaces/1000*style.size*style.scaleX;
     }
     cache.set(key,{width,tracking});return (width+adjustment.tracking*tracking)*adjustment.fontScale*adjustment.widthScale;
-  }, dispose() { for (const f of fonts.values()) { f.font.destroy(); f.face.destroy(); f.blob.destroy(); } } };
+  }, dispose() { buffer.destroy(); for (const f of fonts.values()) { f.font.destroy(); f.face.destroy(); f.blob.destroy(); } } };
 }

@@ -26,6 +26,6 @@ The readout shows actual frame dimensions, search time, cumulative comparisons, 
 
 The line profile has a fixed 0–100% axis; each point is a line's width divided by its available width. Its shaded region represents the Flatterzone.
 
-Search animation samples real explored paths at the configured preview rate. Partial paths cannot be applied. The preview rate also controls the cadence of live counters. A rate of zero hides intermediate layouts. Do not add simulated activity.
+The search activity mark indicates ongoing work. Exploration previews show leading partial paths until the search finds a complete layout. Partial paths cannot be applied. The preview rate also controls the cadence of live counters. A rate of zero hides intermediate layouts. Do not add simulated activity.
 
 At narrower window widths, stack document previews and arrange measurements in two rows rather than clipping the comparison.

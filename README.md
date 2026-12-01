@@ -65,11 +65,11 @@ Search status distinguishes hyphenation preparation, font loading, line-break ex
 
 Explicit line breaks are optional and off by default. You can also preserve the line count or include the final line in the rhythm. Word spacing and frame geometry are preserved.
 
-Word / space toggles a faint cyan word outline and violet space overlay. Native word boxes are approximate visual guides; they do not change document typography. During search, Exploring shows sampled partial paths actually evaluated by the worker, including before a complete layout exists. These paths cannot be applied. The selected preview rate controls exploration redraws.
+Word / space toggles a faint cyan word outline and violet space overlay. Native word boxes are approximate visual guides; they do not change document typography. During search, an activity mark stays visible. Exploring previews show promising partial layouts. The first complete layout stays on screen while the optimizer looks for better candidates. Applying still requires Affinity verification.
 
 ## How verification works
 
-HarfBuzz measures text from local font files and a heuristic search proposes layouts. Predictions can differ from Affinity's composition, so finalists are checked in temporary Affinity documents.
+HarfBuzz measures text from local font files. The search reuses feasible line measurements across paths at each text position. It penalizes breaks far inside the target zone and very short final fragments. Predictions can differ from Affinity's composition, so finalists are checked in temporary Affinity documents.
 
 PDF.js reads the resulting line boundaries and widths and renders previews with embedded fonts. Affinity's measured widths replace estimates before candidates are ranked. Intermediate layouts remain marked **Estimated** until checked.
 

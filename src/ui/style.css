@@ -68,6 +68,15 @@ details[open] > summary { margin-bottom: 12px; }
 }
 .preview-heading h3 { margin: 0 auto 0 0; font-size: 18px; font-weight: 700; letter-spacing: -.03em; }
 .preview-heading .badge { min-width: 0; }
+.search-activity {
+  width: 48px; height: 5px; flex: 0 0 48px; border-block-end: var(--rule); overflow: hidden;
+}
+.search-activity::before {
+  content: ''; display: block; width: 14px; height: 3px; background: var(--signal);
+  animation: search-activity .85s ease-in-out infinite alternate;
+}
+@keyframes search-activity { to { transform: translateX(34px); } }
+@media (prefers-reduced-motion: reduce) { .search-activity::before { animation: none; } }
 .preview-surface { overflow: auto; position: relative; }
 .sample-text { position: relative; font-size: 15px; line-height: 21.25px; }
 .paper { position: relative; background: #fff; border: 16px solid #fff; box-sizing: content-box; font-family: Georgia,serif; }
