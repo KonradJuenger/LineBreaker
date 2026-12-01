@@ -5,7 +5,7 @@ import { optimize } from '../core/search';
 import { makeMeasure } from './shaping';
 import { resolveLanguage,hyphenationWords } from '../core/language';
 import { layoutKey,selectDiverseCandidates } from '../core/diversity';
-import { intermediatePublisher } from '../core/intermediate';
+import { previewLimiter } from '../core/intermediate';
 const require = createRequire(__filename);
 async function run() {
   const { snapshot, options, bindings } = workerData;
@@ -27,13 +27,22 @@ async function run() {
   progress('Loading font measurements…');
   const engine = await makeMeasure(snapshot, bindings);
   try {
-    const publish=options.previewUpdatesPerSecond>0?intermediatePublisher(candidate=>parentPort!.postMessage({type:'preview',candidate}),Date.now,options.previewUpdatesPerSecond):undefined;
-    const report=(label:string)=>(p:import('../core/search').SearchProgress)=>progress(`${label} · line ${Math.max(1,p.line)} · ${p.visited}/${p.total} characters · ${p.comparisons.toLocaleString('en-US')} checks · ${((Date.now()-started)/1000).toFixed(1)}s`);
-    let candidates=optimize(snapshot,options,engine.measure,divisions,undefined,publish,report('Searching line breaks'));
+    const sample=previewLimiter(options.previewUpdatesPerSecond||2);
+    let comparisons=0,layouts=0;
+    const report=(label:string)=>{
+      let priorChecks=0,priorLayouts=0;
+      return(p:import('../core/search').SearchProgress)=>{
+        comparisons+=p.comparisons-priorChecks;layouts+=p.layouts-priorLayouts;priorChecks=p.comparisons;priorLayouts=p.layouts;
+        const stats={...p,phase:label,comparisons,layouts,elapsedMs:Date.now()-started};
+        parentPort!.postMessage({type:'progress',stats,stage:`${label} · line ${Math.max(1,p.line)} · ${p.visited}/${p.total} characters · ${comparisons.toLocaleString('en-US')} checks · ${(stats.elapsedMs/1000).toFixed(1)}s`});
+      };
+    };
+    const explore=options.previewUpdatesPerSecond>0?(candidate:import('../shared/types').Candidate)=>parentPort!.postMessage({type:'preview',candidate}):undefined;
+    let candidates=optimize(snapshot,options,engine.measure,divisions,undefined,undefined,{sample,progress:report('Searching line breaks'),explore});
     for(let pass=0;pass<2;pass++){
       const selected=selectDiverseCandidates(candidates,3,snapshot.selection);if(selected.length>=3||!selected.length)break;
       const avoid=new Set<number>(selected.flatMap(c=>c.lines.filter(l=>!l.final&&l.begin>=snapshot.selection.begin&&l.begin<snapshot.selection.end).map(l=>l.end)));
-      const alternatives=optimize(snapshot,options,engine.measure,divisions,avoid,publish,report(`Searching alternatives ${pass+1}/2`));
+      const alternatives=optimize(snapshot,options,engine.measure,divisions,avoid,undefined,{sample,progress:report(`Searching alternatives ${pass+1}/2`),explore});
       const unique=new Map();for(const c of [...candidates,...alternatives].sort((a,b)=>a.score-b.score)){const key=layoutKey(c,snapshot.selection);if(!unique.has(key))unique.set(key,c);}
       candidates=[...unique.values()];
     }

@@ -47,6 +47,7 @@ function flatterwerkOperation(input) {
     for (let pos = 0; pos < story.length; pos++) {
       const glyph = story.getGlyph(pos);
       let str;
+      if(glyph.isFillerTextGlyph)throw new Error('Expand filler text in Affinity: Text → Expand → Expand Field, then capture again.');
       if (glyph.isCharGlyph) str = String.fromCodePoint(glyph.char32).replace(/[\r\u2029]/g, '\n');
       else if (glyph.isParagraphBreak) str = '\n';
       else if (eq(glyph.hardBreakType,HardBreakType.Line)) str = '\u2028';

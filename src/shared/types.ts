@@ -39,6 +39,7 @@ export interface LineMeasurement extends Adjustment {
   hyphen: boolean; paragraph: number; final: boolean;
 }
 export interface Candidate {
+  partial?: boolean;
   id: string; lines: LineMeasurement[]; score: number; changes: number;
   status: 'estimated' | 'verified' | 'rejected'; reason?: string; pdf?: string;
   options: OptimizerOptions;
@@ -47,7 +48,8 @@ export interface ApplyPatch {
   snapshotId: string; fingerprint: string; candidate: Candidate;
 }
 export interface ApplyResult { message:string;snapshot:DocumentSnapshot|null }
-export interface Progress { stage: string; completed: number; total: number }
+export interface SearchTelemetry {phase:string;line:number;visited:number;total:number;comparisons:number;layouts:number;elapsedMs:number}
+export interface Progress { stage: string; completed: number; total: number;stats?:SearchTelemetry }
 export interface FontBinding { postscript: string; path: string; index: number }
 export interface SessionState { connected: boolean; busy: boolean; snapshot: DocumentSnapshot | null }
 export interface DesktopAPI {

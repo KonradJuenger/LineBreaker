@@ -45,7 +45,7 @@ export function verifyCandidate(candidate: Candidate, actual: LineMeasurement[],
   if (actual.length !== candidate.lines.length) return reject('Affinity produced different line breaks.');
   for (let i=0;i<actual.length;i++) {
     const a=actual[i], planned=candidate.lines[i];
-    if (a.begin!==planned.begin||a.end!==planned.end||a.hyphen!==planned.hyphen) return reject(`Line ${i+1} has different text boundaries.`);
+    if (a.begin!==planned.begin||a.end!==planned.end||a.hyphen!==planned.hyphen) return reject(`Affinity wrapped line ${i+1} differently.`);
     if (Math.abs(a.width-planned.width)>widthTolerance) return reject(`Line ${i+1} differs by more than ${widthTolerance} pt.`);
     if (a.width>a.available+.001||a.y+a.height>snapshot.frame.height+.25) return reject('Candidate overflows its frame.');
   }

@@ -25,10 +25,10 @@ async function exclusive<T>(run:()=>Promise<T>):Promise<T>{
 }
 function checkCancelled(){if(cancelled)throw new Error('Operation cancelled.');}
 const presets: Record<string, OptimizerOptions> = {};
-function progress(stage: string, completed = 0, total = 1) { window.webContents.send('progress', { stage, completed, total }); }
+function progress(stage: string, completed = 0, total = 1,stats?:import('../shared/types').SearchTelemetry) { window.webContents.send('progress', { stage, completed, total,stats }); }
 function demo(): DocumentSnapshot {
   const text = 'Typography gives language a visible rhythm. A deliberate alternation of short and long lines can bring structure to a paragraph, while a quieter edge suits continuous reading. The best setting depends on the words, the typeface, and the space available.';
-  return { version: 1, id: 'demo', fingerprint: 'demo', name: 'A study in rhythm', text, positions: Array.from({ length: text.length + 1 }, (_, i) => i), glyphs: [{ begin: 0, end: text.length, family: 'Georgia', postscript: 'Georgia', style: 'Regular', size: 12, tracking: 0, scaleX: 1, scaleY: 1 }], paragraphs: [{ begin: 0, end: text.length, left: 0, right: 0, first: 0, leading: 17, before: 0, after: 0 }], selection: { begin: 0, end: text.length }, frame: { width: 270, height: 340 }, dpi: 72, warnings: ['Estimated study. Affinity verification is required before application.'], demo: true };
+  return { version: 1, id: 'demo', fingerprint: 'demo', name: '', text, positions: Array.from({ length: text.length + 1 }, (_, i) => i), glyphs: [{ begin: 0, end: text.length, family: 'Georgia', postscript: 'Georgia', style: 'Regular', size: 12, tracking: 0, scaleX: 1, scaleY: 1 }], paragraphs: [{ begin: 0, end: text.length, left: 0, right: 0, first: 0, leading: 17, before: 0, after: 0 }], selection: { begin: 0, end: text.length }, frame: { width: 270, height: 340 }, dpi: 72, warnings: ['Estimated study. Affinity verification is required before application.'], demo: true };
 }
 if(primaryInstance)app.whenReady().then(async () => {
   affinity=new AffinityService(app.isPackaged?process.resourcesPath:app.getAppPath());
@@ -66,8 +66,8 @@ if(primaryInstance)app.whenReady().then(async () => {
       let settled = false;
       active.on('message', async result => {
         if(settled)return;
-        if(result.type==='progress'){if(!cancelled)progress(result.stage);return;}
-        if(result.type==='preview'){if(!cancelled&&mayPreview())window.webContents.send('candidates',[result.candidate]);return;}
+        if(result.type==='progress'){if(!cancelled)progress(result.stage,0,1,result.stats);return;}
+        if(result.type==='preview'){if(!cancelled)window.webContents.send('candidates',[result.candidate]);return;}
         settled = true; worker = null; await active.terminate(); if (result.error) reject(new Error(result.error)); else resolve(result.candidates);
       });
       active.once('error', error => { settled = true; worker = null; reject(error); });
@@ -76,6 +76,7 @@ if(primaryInstance)app.whenReady().then(async () => {
     checkCancelled();
     if(captured.demo){candidates=selectDiverseCandidates(estimated,3,captured.selection);progress(`${candidates.length} estimated candidates`,1,1);return candidates;}
     const proposals=selectDiverseCandidates(estimated,20,captured.selection);
+    if(proposals.length&&mayPreview())window.webContents.send('candidates',[proposals[0]]);
     const verified:Candidate[]=[];let lastReason='No candidate fits within the selected limits.';
     for(let i=0;i<proposals.length&&verified.length<3;i++){
       checkCancelled();progress(`Verifying in Affinity ${i+1}/${proposals.length}`,i,proposals.length);

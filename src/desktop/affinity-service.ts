@@ -57,7 +57,7 @@ export class AffinityService {
     }catch(error){return {...candidate,status:'rejected',reason:(error as Error).message};}
   }
   async apply(snapshot:DocumentSnapshot,candidate:Candidate):Promise<void>{
-    if(candidate.status!=='verified')throw new Error('Only verified candidates can be applied.');
+    if(candidate.partial||candidate.status!=='verified')throw new Error('Only verified candidates can be applied.');
     let applied:Applied;
     try{applied=await this.run<Applied>({kind:'apply',snapshot,candidate,path:this.path()});}
     catch(error){throw new Error(`Apply was not confirmed: ${(error as Error).message} Check Affinity before retrying; use Undo if the change was applied.`);}

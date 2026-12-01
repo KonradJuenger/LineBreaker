@@ -49,7 +49,7 @@ Launching again restores the existing window. Search settings survive reloads an
 5. Compare variants, select a verified result, and click **Apply in Affinity**.
 6. Adjust the settings and search again. Apply refreshes the captured paragraph automatically.
 
-Each Apply is one undoable action in Affinity. **Open study** lets you explore the controls without editing a document; study results cannot be applied.
+Each Apply is one undoable action in Affinity. **Example text** lets you explore the controls without editing a document; study results cannot be applied.
 
 ### Reset an earlier optimization
 
@@ -59,11 +59,13 @@ Paragraph breaks, ordinary hyphens and current typography are preserved. Reset i
 
 ### Search settings and progress
 
-**Updates per second** limits intermediate preview updates from 0 to 30. The default is 2; 0 shows final results only. Updates appear when a new layout is available, rather than at a guaranteed frequency. The limit covers both estimated and verified previews. Final results always appear.
+**Updates per second** limits intermediate preview updates from 0 to 30. The default is 12; 0 shows final results only. Updates appear when a new layout is available, rather than at a guaranteed frequency. The search counters refresh at the selected rate. At 0, the counters refresh twice a second and the preview shows only final results.
 
 Search status distinguishes hyphenation preparation, font loading, line-break exploration and alternative searches. Line depth, characters explored, comparisons and elapsed time indicate activity; they are not a completion percentage. A complete preview can appear only after a full layout is found.
 
 Explicit line breaks are optional and off by default. You can also preserve the line count or include the final line in the rhythm. Word spacing and frame geometry are preserved.
+
+Word / space toggles a faint cyan word outline and violet space overlay. Native word boxes are approximate visual guides; they do not change document typography. During search, Exploring shows sampled partial paths actually evaluated by the worker, including before a complete layout exists. These paths cannot be applied. The selected preview rate controls exploration redraws.
 
 ## How verification works
 
@@ -77,6 +79,7 @@ After Apply, the app checks that the result preserves verified line boundaries, 
 
 - Supports horizontal Latin text and single-column, rectangular, unrotated, unlinked frames. Ordinary frame resizing is supported; scaled text and transformed groups are not currently supported.
 - Tabs, special text fields and unsupported glyphs are rejected. Insets, columns, object wraps or other settings that cannot be reproduced in a temporary frame are rejected.
+- Dynamic filler text must be expanded to editable text in Affinity before capture; see [Affinity's filler text help](https://www.affinity.studio/help/text-filler-text/).
 - Existing text overflow must be resolved before capture. Exact font matching is required; fonts are not silently substituted.
 - Language detection supports German and English. Uncertain detection falls back to US English, identified in the language selector. Use manual overrides and word exceptions where appropriate.
 - Long paragraphs and broad typography ranges increase search time. Search is heuristic and does not guarantee a globally optimal layout or linguistically correct hyphenation.
@@ -125,6 +128,7 @@ The app uses Electron, React, TypeScript, Vite, HarfBuzz, Hyphenopoly, fontkit a
 | --- | --- |
 | Affinity disconnected | Enable MCP, restart Affinity, then use **Affinity → Reconnect** in Line Breaker. |
 | Font file required | Use **Add font file** to select the exact font used in the document. |
+| Expand filler text | In Affinity, choose **Text → Expand → Expand Field**, then capture the frame again. |
 | Document changed | Capture the selection again before searching or applying. |
 | No verified candidate fits | Widen allowed typography limits or enable explicit line breaks. |
 | Search takes a long time | Check the activity counters. Narrow typography ranges, optimize fewer paragraphs, or use **Cancel search** to adjust settings. |

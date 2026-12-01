@@ -8,6 +8,24 @@ import { join } from 'node:path';
 import { fixtureSource } from './affinity-fixture';
 import { readPdfLines } from '../src/desktop/pdf';
 
+it.skipIf(process.env.FLATTERWERK_LIVE!=='1')('verifies and applies paragraphs with trailing spaces without removing them',async()=>{
+  const service=new AffinityService(process.cwd());let id='';
+  try{
+    await service.connect();id=(await service.client.execute<{id:string}>(fixtureSource,{text:'Typography gives language a visible rhythm. Short and long lines bring structure to a paragraph.  \nThe best setting depends on the words, the typeface, and the space available.  '})).id;
+    const snapshot=await service.capture();
+    const engine=await makeMeasure(snapshot,[{postscript:'Georgia',path:join(process.env.WINDIR??'C:/Windows','Fonts','georgia.ttf'),index:0}]);
+    const candidates=optimize(snapshot,{...DEFAULTS,hyphenate:false,rhythm:'alternating'},engine.measure);engine.dispose();
+    let verified;
+    for(const c of candidates.slice(0,5)){const result=await service.verify(snapshot,c);if(result.status==='verified'){verified=result;break;}}
+    expect(verified).toBeDefined();
+    expect(verified!.lines.filter(l=>l.final)).toHaveLength(2);
+    await service.apply(snapshot,verified!);
+    const current=await service.capture(snapshot.target);expect(current.text).toBe(snapshot.text);
+    await service.client.execute(fixtureSource,{undo:id});
+    expect((await service.capture(snapshot.target)).fingerprint).toBe(snapshot.fingerprint);
+  }finally{if(id)await service.client.execute(fixtureSource,{close:id});service.close();}
+},90000);
+
 
 it.skipIf(process.env.FLATTERWERK_LIVE!=='1').each([false,true])('captures, verifies, applies and undoes through local MCP (explicit breaks: %s)',async(explicitBreaks)=>{
   const service=new AffinityService(process.cwd());let id='';

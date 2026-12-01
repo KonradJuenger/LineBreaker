@@ -38,12 +38,37 @@ describe('rhythm search',()=>{
     let time=0;const clock=vi.spyOn(Date,'now').mockImplementation(()=>time);
     const updates:import('../src/core/search').SearchProgress[]=[];
     try{
-      const results=optimize(snapshot,DEFAULTS,(a,b)=>{time+=10;return(b-a)*5;},new Map(),undefined,undefined,p=>updates.push(p));
+      const results=optimize(snapshot,DEFAULTS,(a,b)=>{time+=10;return(b-a)*5;},new Map(),undefined,undefined,{progress:p=>updates.push(p)});
       expect(results.length).toBeGreaterThan(0);
       expect(updates[0]).toMatchObject({visited:0,comparisons:0,layouts:0});
       expect(updates.some(p=>p.comparisons>0&&p.layouts===0)).toBe(true);
       expect(updates.at(-1)!.visited).toBe(text.length);
       for(let i=1;i<updates.length;i++){expect(updates[i].visited).toBeGreaterThanOrEqual(updates[i-1].visited);expect(updates[i].comparisons).toBeGreaterThanOrEqual(updates[i-1].comparisons);}
+    }finally{clock.mockRestore();}
+  });
+  it('keeps paragraph trailing spaces out of visible line boundaries without losing source text',()=>{
+    const text='First paragraph ends here.  \nSecond paragraph ends here.  ';
+    const split=text.indexOf('\n')+1;
+    const input={...snapshot,text,positions:Array.from({length:text.length+1},(_,i)=>i),glyphs:[{...snapshot.glyphs[0],end:text.length}],paragraphs:[{...snapshot.paragraphs[0],begin:0,end:split},{...snapshot.paragraphs[0],begin:split,end:text.length}],selection:{begin:0,end:text.length}};
+    const results=optimize(input,{...DEFAULTS,hyphenate:false,explicitBreaks:true},(a,b)=>(b-a)*5);
+    expect(results.length).toBeGreaterThan(0);
+    for(const c of results){
+      for(const line of c.lines)expect(input.text[line.end-1]).not.toBe(' ');
+      expect(c.lines.at(-1)).toMatchObject({end:text.length-2,next:text.length,final:true});
+      expect(c.lines.find(l=>l.next===split)).toMatchObject({end:split-3,final:true});
+      for(let i=1;i<c.lines.length;i++)expect(c.lines[i].begin).toBe(c.lines[i-1].next);
+    }
+  });
+  it('samples genuine partial search paths without changing final layouts',()=>{
+    let time=0;const clock=vi.spyOn(Date,'now').mockImplementation(()=>time);
+    const trials:ReturnType<typeof optimize>[number][]=[];
+    try{
+      const measure=(a:number,b:number)=>{time+=2;return(b-a)*5;};
+      const results=optimize(snapshot,DEFAULTS,measure,new Map(),undefined,undefined,{explore:c=>trials.push(c)});
+      expect(trials.length).toBeGreaterThan(0);expect(trials.some(c=>c.lines.at(-1)!.next<text.length)).toBe(true);
+      for(const trial of trials){expect(trial.partial).toBe(true);expect(trial.status).toBe('estimated');for(let i=1;i<trial.lines.length;i++)expect(trial.lines[i].begin).toBe(trial.lines[i-1].next);}
+      expect(results).toEqual(optimize(snapshot,DEFAULTS,measure));expect(results.every(c=>!c.partial)).toBe(true);
+      const disabled:typeof trials=[];optimize(snapshot,{...DEFAULTS,previewUpdatesPerSecond:0},measure,new Map(),undefined,undefined,{explore:c=>disabled.push(c)});expect(disabled).toHaveLength(0);
     }finally{clock.mockRestore();}
   });
 });

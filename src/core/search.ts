@@ -1,7 +1,13 @@
 import type { Adjustment, Candidate, DocumentSnapshot, LineMeasurement, OptimizerOptions } from '../shared/types';
 import { validateOptions } from '../shared/options';
+import { previewLimiter } from './intermediate';
 export type Measure = (begin: number, end: number, hyphen: boolean, adjustment: Adjustment) => number;
 export interface SearchProgress {line:number;visited:number;total:number;comparisons:number;layouts:number}
+interface SearchObserver {
+  progress?: (progress: SearchProgress) => void;
+  explore?: (candidate: Candidate) => void;
+  sample?: () => boolean;
+}
 export function target(o: OptimizerOptions, index: number, width: number) {
   const pattern = o.rhythm === 'short-long' ? ['short', 'long'] : o.rhythm === 'long-short' ? ['long', 'short'] : o.pattern;
   return width * (pattern[index % pattern.length] === 'short' ? 1 - o.zone : 1);
@@ -48,7 +54,7 @@ export function adjustments(o: OptimizerOptions): Adjustment[] {
   const values = (l: typeof o.tracking, normal: number) => l.enabled ? [...new Set([l.min, (l.min + l.max) / 2, l.max, Math.max(l.min, Math.min(l.max, normal))])] : [normal];
   return values(o.tracking, 0).flatMap(tracking => values(o.widthScale, 1).flatMap(widthScale => values(o.fontScale, 1).map(fontScale => ({ tracking, widthScale, fontScale }))));
 }
-export function optimize(snapshot: DocumentSnapshot, options: OptimizerOptions, measure: Measure, divisions: Map<number, boolean> = new Map(), avoidBreaks?:ReadonlySet<number>,onCandidate?:(candidate:Candidate)=>void,onProgress?:(progress:SearchProgress)=>void): Candidate[] {
+export function optimize(snapshot: DocumentSnapshot, options: OptimizerOptions, measure: Measure, divisions: Map<number, boolean> = new Map(), avoidBreaks?:ReadonlySet<number>,onCandidate?:(candidate:Candidate)=>void,observer?:SearchObserver): Candidate[] {
   const o = validateOptions(options);
   type State = { pos: number; lines: LineMeasurement[]; score: number; hyphens: number; y: number;key:string };
   const neutral = { tracking: 0, widthScale: 1, fontScale: 1 };
@@ -56,8 +62,17 @@ export function optimize(snapshot: DocumentSnapshot, options: OptimizerOptions, 
   const completed: State[] = [];
   let bestCompleted:State|undefined,lastReported=Infinity;
   const candidate=(s:State,id:string):Candidate=>({id,lines:s.lines,score:s.lines.reduce((cost,line,index)=>cost+scoreLine(line,s.lines.slice(0,index),o),0),changes:s.lines.filter(l=>l.tracking!==0||l.fontScale!==1||l.widthScale!==1||l.hyphen).length,status:'estimated',options:o});
-  let comparisons=0,visited=0,depth=0,layouts=0,lastProgress=-Infinity;
-  function checkpoint(force=false){if(!onProgress)return;const now=Date.now();if(!force&&now-lastProgress<500)return;lastProgress=now;onProgress({line:depth,visited,total:snapshot.text.length,comparisons,layouts});}
+  let comparisons=0,visited=0,depth=0,layouts=0;
+  let trial:State|undefined,lastTrial:State|undefined;
+  const maySample=observer?.sample??previewLimiter(o.previewUpdatesPerSecond||2);
+  function checkpoint(summary=false){
+    if(!observer||(!summary&&!maySample()))return;
+    observer.progress?.({line:depth,visited,total:snapshot.text.length,comparisons,layouts});
+    if(!summary&&o.previewUpdatesPerSecond>0&&observer.explore&&trial&&trial!==lastTrial){
+      lastTrial=trial;
+      observer.explore({...candidate(trial,'exploring'),partial:true});
+    }
+  }
   function prune(bucket:State[],includeTypography=true){const seen=new Set<string>();return bucket.sort((a,b)=>a.score-b.score).filter(s=>{const last=s.lines.at(-1);const key=s.key+(includeTypography&&!o.perLine&&last?`|${last.tracking}:${last.widthScale}:${last.fontScale}`:'');if(seen.has(key))return false;seen.add(key);return true;}).slice(0,100);}
   function enqueue(state:State,buckets:Map<number,State[]>){visited=Math.max(visited,state.pos);const bucket=buckets.get(state.pos)??[];bucket.push(state);if(bucket.length>=400)bucket.splice(0,bucket.length,...prune(bucket));buckets.set(state.pos,bucket);}
   function complete(state:State){layouts++;visited=Math.max(visited,state.pos);completed.push(state);if(!bestCompleted||state.score<bestCompleted.score)bestCompleted=state;if(completed.length>=400)completed.splice(0,completed.length,...prune(completed,false));}
@@ -67,7 +82,9 @@ export function optimize(snapshot: DocumentSnapshot, options: OptimizerOptions, 
   divisions=new Map(divisions);
   for (const match of snapshot.text.matchAll(/[ \n\u2028\u00ad]/g)) {if(match[0]==='\u00ad'){if(o.hyphenate){breaks.add(match.index);divisions.set(match.index,true);}}else breaks.add(match.index);}
   for (const pos of divisions.keys()) breaks.add(pos);
-  const ends = [...breaks].sort((a, b) => a - b);
+  // PDF/native line ranges end at the last visible character. Keep trailing
+  // spaces in the story, but consume them through `next`, not the visible end.
+  const ends = [...new Set([...breaks].map(end=>{while(end>0&&snapshot.text[end-1]===' ')end--;return end;}))].sort((a, b) => a - b);
   for (let iteration = 0; states.length && iteration < 500; iteration++) {
     depth=iteration+1;
     const buckets = new Map<number, State[]>();
@@ -96,7 +113,7 @@ export function optimize(snapshot: DocumentSnapshot, options: OptimizerOptions, 
         if (hyphen && (!o.hyphenate || locked || (first?0:s.hyphens) >= o.maxHyphens)) continue;
         let next = hyphen&&snapshot.text[end]==='\u00ad'?end+1:end;
         if (!hyphen) { while (snapshot.text[next] === ' ') next++; if (/[\n\u2028]/.test(snapshot.text[next] ?? 'x')) next++; }
-        const final = end === boundary;
+        const final = !hyphen && next >= boundary;
         for (const adj of variants) {
           if((++comparisons&127)===0)checkpoint();
           const width = measure(s.pos, end, hyphen, adj);
@@ -110,6 +127,7 @@ export function optimize(snapshot: DocumentSnapshot, options: OptimizerOptions, 
           const novelty=(avoidBreaks?.has(end) && !final) ? 0.8 : 0;
           const state = { pos: next, lines: [...s.lines, line], score: s.score + scoreLine(line, s.lines, o,scoring)+novelty, hyphens: hyphen ? s.hyphens + 1 : 0, y: y + height + (final ? p.after : 0),key:`${s.key},${end}:${hyphen?1:0}` };
           if (locked && snapshot.originalLines && !snapshot.originalLines.some(l => l.begin === line.begin && l.end === line.end)) continue;
+          trial=state;
           if (next >= snapshot.text.length) {
             if (!o.preserveLineCount || state.lines.length === snapshot.originalLines?.length) complete(state);
           } else {

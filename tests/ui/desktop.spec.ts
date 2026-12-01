@@ -6,21 +6,46 @@ test('opens a study, searches real fonts, and exposes mechanical Flatterzone con
   try {
     const page = await app.firstWindow();
     await expect(page.getByRole('heading',{name:'Line Breaker',exact:true})).toBeVisible();
-    await page.getByRole('button', { name: 'Open study', exact: true }).click();
-    await expect(page.getByRole('heading', { name: 'A study in rhythm' })).toBeVisible();
+    await page.getByRole('button', { name: 'Example text', exact: true }).click();
+    await expect(page.getByRole('img',{name:'Estimated text preview'})).toHaveCount(2);
     await page.getByLabel('Rhythm', { exact: true }).selectOption('alternating');
     await page.getByLabel('Flatterzone', { exact: true }).fill('20');
     await expect(page.getByLabel('Flatterzone millimeters')).toHaveValue('19');
+    await page.emulateMedia({reducedMotion:'reduce'});
+    const observedCadence=await page.evaluateHandle(()=>{
+      const observed={partial:0,redrawn:0,progress:0};
+      const result=document.querySelectorAll('.preview-surface')[1];
+      let previous='';
+      window.flatterwerk.onCandidates(batch=>{if(batch[0]?.partial)observed.partial++;});
+      window.flatterwerk.onProgress(update=>{if(update.stats)observed.progress++;});
+      new MutationObserver(()=>{
+        const layout=result.textContent??'';
+        if(layout!==previous&&document.querySelector('[data-state=exploring]'))observed.redrawn++;
+        previous=layout;
+      }).observe(result,{childList:true,subtree:true,characterData:true});
+      return observed;
+    });
     await page.evaluate(()=>{(window as any).intermediates=[];(window as any).searchStages=[];window.flatterwerk.onCandidates(c=>{(window as any).intermediates.push(c);});window.flatterwerk.onProgress(p=>{(window as any).searchStages.push(p.stage);});});
     await page.getByRole('button', { name: 'Optimize paragraph' }).click();
     await expect(page.getByRole('status')).toContainText('estimated candidates', { timeout: 60000 });
     await expect(page.getByRole('button', { name: 'Apply in Affinity' })).toBeDisabled();
-    await expect(page.getByLabel('Updates per second',{exact:true})).toHaveValue('2');
+    await expect(page.getByLabel('Updates per second',{exact:true})).toHaveValue('12');
+    const cadence=await observedCadence.jsonValue();
+    expect(cadence.partial).toBeGreaterThan(3);
+    expect(cadence.redrawn).toBeGreaterThan(cadence.partial*.6);
+    expect(cadence.progress).toBeGreaterThanOrEqual(cadence.partial);
     const previews=await page.evaluate(()=>(window as any).intermediates);
-    expect(previews.length).toBeGreaterThan(0);expect(previews[0][0].status).toBe('estimated');expect(previews[0][0].options.rhythm).toBe('alternating');
+    expect(previews.some((batch:any[])=>batch[0]?.partial)).toBe(true);expect(previews.length).toBeGreaterThan(0);expect(previews[0][0].status).toBe('estimated');expect(previews[0][0].options.rhythm).toBe('alternating');
+    await expect(page.getByRole('img',{name:'Line lengths as a percentage of available width'})).toBeVisible();
+    expect(await page.locator('.line-profile circle[data-line]').count()).toBe(await page.locator('.line-table tbody tr').count());
     const stages=await page.evaluate(()=>(window as any).searchStages as string[]);
     expect(stages).toContain('Preparing hyphenation…');expect(stages).toContain('Loading font measurements…');expect(stages.some(s=>s.includes('characters')&&s.includes('checks'))).toBe(true);
-    await page.screenshot({ path: 'test-results/desktop.png', fullPage: true });
+    await expect(page.getByRole('definition').filter({hasText:'—'})).toHaveCount(0);
+    const measurements=await page.locator('.search-readout dd').allTextContents();
+    expect(Number(measurements[2].replaceAll(',',''))).toBeGreaterThan(0);
+    expect(Number(measurements[4].replaceAll(',',''))).toBeGreaterThan(0);
+    expect(await page.locator('header').evaluate(el=>getComputedStyle(el).fontFamily)).toContain('Consolas');
+    await expect(page.locator('.token-word').first()).toBeVisible();await expect(page.locator('.token-space').first()).toBeVisible();await page.screenshot({ path: 'test-results/desktop.png', fullPage: true });await page.getByRole('button',{name:'Word / space',exact:true}).click();await expect(page.locator('.token-word')).toHaveCount(0);await page.getByRole('button',{name:'Word / space',exact:true}).click();
     await page.getByLabel('Updates per second',{exact:true}).fill('0');
     await page.reload();
     await expect(page.getByLabel('Updates per second',{exact:true})).toHaveValue('0');
@@ -34,5 +59,8 @@ test('opens a study, searches real fonts, and exposes mechanical Flatterzone con
     await page.getByRole('button',{name:'Cancel search',exact:true}).click();
     await expect(page.getByRole('button',{name:'Optimize paragraph',exact:true})).toBeEnabled();
     await expect(page.getByLabel('Rhythm',{exact:true})).toBeEnabled();
+    await page.setViewportSize({width:1050,height:700});await expect(page.getByRole('definition').first()).toBeVisible();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth)).toBe(true);
+    await page.screenshot({path:'test-results/desktop-compact.png',fullPage:true});
   } finally { await app.close(); }
 });

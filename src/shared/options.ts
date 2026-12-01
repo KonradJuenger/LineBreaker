@@ -1,6 +1,6 @@
 import type { OptimizerOptions } from './types';
 export const DEFAULTS: OptimizerOptions = {
-  previewUpdatesPerSecond: 2,
+  previewUpdatesPerSecond: 12,
   rhythm: 'natural', zone: 0.15, strength: 1, tolerance: 0.02,
   pattern: ['short', 'long', 'long'], includeFinal: false,
   tracking: { enabled: true, min: -10, max: 10 },

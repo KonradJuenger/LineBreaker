@@ -32,6 +32,10 @@ test('capture → native preview → optimize → verify → apply works without
     expect(await page.getByRole('alert').allTextContents()).toEqual([]);
     const canvas=page.getByRole('img',{name:'Affinity-rendered text preview'}).first();
     await expect(canvas).toHaveAttribute('data-rendered','true');
+    const texture=page.locator('canvas.word-texture').first();
+    await expect(texture).toHaveAttribute('data-texture-rendered','true');
+    const colored=await texture.evaluate(element=>{const c=element as HTMLCanvasElement;const pixels=c.getContext('2d')!.getImageData(0,0,c.width,c.height).data;let count=0;for(let i=3;i<pixels.length;i+=4)if(pixels[i]>0)count++;return count;});
+    expect(colored).toBeGreaterThan(50);
     const darkFraction=await canvas.evaluate(element=>{
       const c=element as HTMLCanvasElement;const data=c.getContext('2d')!.getImageData(0,0,c.width,c.height).data;
       let dark=0;for(let i=0;i<data.length;i+=4)if(data[i]<100&&data[i+3]>200)dark++;
