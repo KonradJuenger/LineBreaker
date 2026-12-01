@@ -6,18 +6,19 @@ Line Breaker is a desktop tool for shaping **Flattersatz**: left-aligned text wi
 
 The optimizer runs locally. It uses **MCP for communication** and **Affinity's JavaScript SDK for document operations**. No AI model, API key, AI subscription, Codex or Claude installation is required.
 
-![Line Breaker comparing the original paragraph with an Affinity-verified alternating layout](docs/images/line-breaker.png)
+![Line Breaker showing a verified alternating layout beside the original, with search counters and a line-length graph](docs/images/line-breaker.png)
 
 **Status:** under active development. Currently supports Windows and targets Affinity 3.3.3 with scripting and MCP enabled.
 
 ## Features
 
 - **Flexible rhythm:** natural, automatic alternating, short–long, long–short and repeating custom patterns. Automatic alternation chooses the better starting direction for each paragraph.
-- **Flatterzone controls:** adjust the depth of the ragged edge in percent or millimeters, with rhythm strength and target tolerance.
+- **Flatterzone controls:** adjust the depth of the ragged edge in percent or millimeters. Soft bounds let nearby breaks compete while strongly penalizing lines that end far too early.
 - **Bounded typography changes:** independently allow tracking, horizontal glyph scaling and font-size adjustments, per line or consistently within a paragraph.
 - **Hyphenation controls:** offline German and English patterns, automatic language detection, manual overrides and word exceptions. Successive hyphenated lines receive increasing penalties, with a configurable hard limit.
+- **Paragraph quality:** penalizes tiny closing lines, stranded punctuation and rivers of aligned word spaces. The Lines panel shows the estimated river count for each result.
 - **Distinct variants:** compare layouts with different line breaks. The app may return fewer than three when the constraints leave little room.
-- **Live feedback:** estimated layouts during search, native PDF previews during verification, and activity counters before the first complete result exists.
+- **Live feedback:** an activity indicator, live counters, and previews of promising layouts as the search progresses. The line-length graph shows how each line fits the Flatterzone.
 - **Reusable settings:** save named presets, reset earlier line breaks and apply changes as a single undoable action.
 
 ## Requirements
@@ -49,7 +50,7 @@ Launching again restores the existing window. Search settings survive reloads an
 5. Compare variants, select a verified result, and click **Apply in Affinity**.
 6. Adjust the settings and search again. Apply refreshes the captured paragraph automatically.
 
-Each Apply is one undoable action in Affinity. **Example text** lets you explore the controls without editing a document; study results cannot be applied.
+Each Apply is one undoable action in Affinity. Use **Example text** to try the controls before capturing a document.
 
 ### Reset an earlier optimization
 
@@ -59,19 +60,23 @@ Paragraph breaks, ordinary hyphens and current typography are preserved. Reset i
 
 ### Search settings and progress
 
-**Updates per second** limits intermediate preview updates from 0 to 30. The default is 12; 0 shows final results only. Updates appear when a new layout is available, rather than at a guaranteed frequency. The search counters refresh at the selected rate. At 0, the counters refresh twice a second and the preview shows only final results.
-
-Search status distinguishes hyphenation preparation, font loading, line-break exploration and alternative searches. Line depth, characters explored, comparisons and elapsed time indicate activity; they are not a completion percentage. A complete preview can appear only after a full layout is found.
+The activity indicator stays visible during search and verification. **Exploring** previews show promising partial layouts. Once the search finds a complete layout, the preview shows it and can swap in an improvement. Previews and search counters update automatically.
 
 Explicit line breaks are optional and off by default. You can also preserve the line count or include the final line in the rhythm. Word spacing and frame geometry are preserved.
 
-Word / space toggles a faint cyan word outline and violet space overlay. Native word boxes are approximate visual guides; they do not change document typography. During search, an activity mark stays visible. Exploring previews show promising partial layouts. The first complete layout stays on screen while the optimizer looks for better candidates. Applying still requires Affinity verification.
+Open **Line breaks** to toggle **Avoid space rivers**, **Avoid short final lines**, and **Respect punctuation** independently. All three are on by default and can be saved in presets. The Lines panel shows the river count when river checking is enabled.
+
+**Word / space** toggles the cyan word shading and violet space overlay. The boxes in Affinity-rendered previews are approximate visual guides.
+
+Natural rhythm discourages repeated line lengths and stair-step edges. Under **Custom**, try **Short, long, medium, long, short, medium** for a repeating rhythm with a target halfway through the Flatterzone. On wider lines, breaks after punctuation get a small preference when they compete with similarly good breaks. [TypeSCHOOL on Flattersatz](https://typeschool.de/typografie-flattersatz-soll-flattern/)
+
+A space river is a track of aligned spaces across three or more lines. The optimizer estimates the position of internal word spaces on shortlisted layouts and penalizes connected tracks, with a larger penalty for longer rivers. After verification, the estimates are fitted to Affinity's measured line positions and widths. [Finding Paths and Damming Rivers](https://report-hub.scs.carleton.ca/thesisPage/12/)
 
 ## How verification works
 
-HarfBuzz measures text from local font files. The search reuses feasible line measurements across paths at each text position. It penalizes breaks far inside the target zone and very short final fragments. Predictions can differ from Affinity's composition, so finalists are checked in temporary Affinity documents.
+HarfBuzz measures text from local font files. The search reuses feasible line measurements across paths and alternative passes. A small miss just inside the Flatterzone costs little, while substantially shorter lines and very short final fragments cost more. Predictions can differ from Affinity's composition, so finalists are checked in temporary Affinity documents.
 
-PDF.js reads the resulting line boundaries and widths and renders previews with embedded fonts. Affinity's measured widths replace estimates before candidates are ranked. Intermediate layouts remain marked **Estimated** until checked.
+PDF.js reads the resulting line boundaries and widths and renders previews with embedded fonts. Affinity's measured widths replace estimates before candidates are ranked. Complete previews show **Estimated** before the check and **Verified** after a successful check.
 
 After Apply, the app checks that the result preserves verified line boundaries, matches widths within 0.25 pt, and fits the frame. A failed check triggers a rollback. A fingerprint of source text, formatting and geometry prevents applying a result to a changed document.
 
@@ -81,6 +86,7 @@ After Apply, the app checks that the result preserves verified line boundaries, 
 - Tabs, special text fields and unsupported glyphs are rejected. Insets, columns, object wraps or other settings that cannot be reproduced in a temporary frame are rejected.
 - Dynamic filler text must be expanded to editable text in Affinity before capture; see [Affinity's filler text help](https://www.affinity.studio/help/text-filler-text/).
 - Existing text overflow must be resolved before capture. Exact font matching is required; fonts are not silently substituted.
+- Page and column widows and orphans depend on where text flows between pages or columns. Line Breaker works within a frame, so those rules belong to Affinity's pagination controls. [Hurenkind und Schusterjunge](https://de.wikipedia.org/wiki/Hurenkind_und_Schusterjunge)
 - Language detection supports German and English. Uncertain detection falls back to US English, identified in the language selector. Use manual overrides and word exceptions where appropriate.
 - Long paragraphs and broad typography ranges increase search time. Search is heuristic and does not guarantee a globally optimal layout or linguistically correct hyphenation.
 
@@ -94,7 +100,10 @@ After Apply, the app checks that the result preserves verified line boundaries, 
 | `npm run build` | Create a local production build. |
 | `npm start` | Run that production build. |
 | `npm run test:ui` | Run desktop tests against the local build. |
+| `node scripts/benchmark-search.mjs` | Measure search time, time to the first complete layout and measurement reuse on five font-backed examples. |
 | `npm run package` | Build a Windows NSIS installer in `release/`. |
+
+In one local run, the long alternating benchmark dropped from about 4.7 seconds to 0.29 seconds. A follow-up search for alternative breaks took about 38 ms with no new width measurements. These timings cover the optimizer. Affinity verification runs after the search.
 
 To run integration tests with Affinity open and MCP enabled:
 

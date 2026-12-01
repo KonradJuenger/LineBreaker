@@ -15,5 +15,10 @@ it.skipIf(!existsSync(font))('measures a paragraph after Apply creates a separat
     expect(engine.measure(0,text.length,false,adjustment)).toBeGreaterThan(20);
     expect(engine.measure(4,5,false,adjustment)).toBe(0);
     expect(engine.measure(0,4,true,adjustment)).toBeGreaterThan(engine.measure(0,4,false,adjustment));
+    const styles=[adjustment,{tracking:-10,widthScale:.94,fontScale:.97},{tracking:10,widthScale:1.04,fontScale:1.06}];
+    const widths=engine.measure.widths!(0,text.length,false,styles);
+    expect(widths).toEqual(styles.map(style=>engine.measure(0,text.length,false,style)));
+    expect(widths[1]).toBeLessThan(widths[0]);
+    expect(widths[2]).toBeGreaterThan(widths[0]);
   }finally{engine.dispose();}
 });

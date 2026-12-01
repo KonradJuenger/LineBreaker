@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
-import type { DocumentSnapshot, FontBinding } from '../shared/types';
+import type { Adjustment, DocumentSnapshot, FontBinding } from '../shared/types';
 import type { Measure } from '../core/search';
 const require = createRequire(__filename);
 export async function makeMeasure(snapshot: DocumentSnapshot, bindings: FontBinding[]): Promise<{ measure: Measure; dispose(): void }> {
@@ -18,17 +18,17 @@ export async function makeMeasure(snapshot: DocumentSnapshot, bindings: FontBind
   // Shaping is independent of the tracking/size/width adjustments below.
   // Keep the intrinsic width and tracking contribution, rather than shaping
   // the same fragment again for every combination of search settings.
-  const cache = new Map<string, {width:number;tracking:number}>();
+  type Metrics={width:number;tracking:number};
+  const cache = new Map<string, Metrics>();
   const buffer=hb.createBuffer();
-  return { measure(begin, end, hyphen, adjustment) {
+  function shape(begin:number,end:number,hyphen:boolean):Metrics{
     const key = `${begin}:${end}:${hyphen?1:0}`;
     const cached=cache.get(key);
-    if(cached)return (cached.width+adjustment.tracking*cached.tracking)*adjustment.fontScale*adjustment.widthScale;
+    if(cached)return cached;
     let width = 0,tracking=0;
     for (const style of snapshot.glyphs.filter(g => g.begin < end && g.end > begin)) {
       const text = snapshot.text.slice(Math.max(begin, style.begin), Math.min(end, style.end)).replaceAll('\u00ad', '') + (hyphen && style.end >= end ? '-' : '');
       // An applied discretionary hyphen can occupy its own attribute run.
-      // HarfBuzz serializes an empty buffer as an empty string, not JSON.
       if (!text.length) continue;
       const { font, face } = fonts.get(style.postscript)!;
       buffer.reset();
@@ -41,6 +41,20 @@ export async function makeMeasure(snapshot: DocumentSnapshot, bindings: FontBind
       width += (advance / face.upem * style.size + spaces*style.tracking/1000*style.size)*style.scaleX;
       tracking+=spaces/1000*style.size*style.scaleX;
     }
-    cache.set(key,{width,tracking});return (width+adjustment.tracking*tracking)*adjustment.fontScale*adjustment.widthScale;
-  }, dispose() { buffer.destroy(); for (const f of fonts.values()) { f.font.destroy(); f.face.destroy(); f.blob.destroy(); } } };
+    const metrics={width,tracking};
+    cache.set(key,metrics);
+    return metrics;
+  }
+  function adjustedWidth(metrics:Metrics,adjustment:Adjustment){
+    return (metrics.width+adjustment.tracking*metrics.tracking)*adjustment.fontScale*adjustment.widthScale;
+  }
+  const measure:Measure=(begin,end,hyphen,adjustment)=>adjustedWidth(shape(begin,end,hyphen),adjustment);
+  measure.widths=(begin,end,hyphen,adjustments)=>{
+    const metrics=shape(begin,end,hyphen);
+    return adjustments.map(adjustment=>adjustedWidth(metrics,adjustment));
+  };
+  return {measure,dispose(){
+    buffer.destroy();
+    for(const f of fonts.values()){f.font.destroy();f.face.destroy();f.blob.destroy();}
+  }};
 }

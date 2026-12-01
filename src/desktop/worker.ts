@@ -1,11 +1,12 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { optimize } from '../core/search';
+import { prepareSearch } from '../core/search';
 import { makeMeasure } from './shaping';
 import { resolveLanguage,hyphenationWords } from '../core/language';
 import { layoutKey,selectDiverseCandidates } from '../core/diversity';
-import { previewLimiter } from '../core/intermediate';
+import { LIVE_UPDATES_PER_SECOND, previewLimiter } from '../core/intermediate';
+import { analyzeRivers,measureWordGaps } from '../core/typography';
 const require = createRequire(__filename);
 async function run() {
   const { snapshot, options, bindings } = workerData;
@@ -27,8 +28,8 @@ async function run() {
   progress('Loading font measurements…');
   const engine = await makeMeasure(snapshot, bindings);
   try {
-    const sample=previewLimiter(options.previewUpdatesPerSecond||2);
-    const mayPreview=previewLimiter(options.previewUpdatesPerSecond);
+    const sample=previewLimiter(LIVE_UPDATES_PER_SECOND);
+    const mayPreview=previewLimiter(LIVE_UPDATES_PER_SECOND);
     let comparisons=0,layouts=0;
     const report=(label:string)=>{
       let priorChecks=0,priorLayouts=0;
@@ -45,14 +46,28 @@ async function run() {
       bestShown=candidate.score;
       show(candidate);
     };
-    const explore=options.previewUpdatesPerSecond>0?(candidate:import('../shared/types').Candidate)=>{
+    const explore=(candidate:import('../shared/types').Candidate)=>{
       if(bestShown===Infinity&&mayPreview())show(candidate);
-    }:undefined;
-    let candidates=optimize(snapshot,options,engine.measure,divisions,undefined,preview,{sample,progress:report('Searching line breaks'),explore});
+    };
+    const search=prepareSearch(snapshot,options,engine.measure,divisions);
+    // Measure interior spaces on the shortlist rather than checking every path.
+    const gapCache=new Map<string,ReturnType<typeof measureWordGaps>>();
+    const rank=(candidates:import('../shared/types').Candidate[])=>options.avoidRivers?candidates.map(candidate=>{
+      const lines=candidate.lines.map(line=>{
+        if(line.begin<snapshot.selection.begin||line.begin>=snapshot.selection.end)return line;
+        const key=`${line.begin}:${line.end}:${line.hyphen}:${line.tracking}:${line.widthScale}:${line.fontScale}`;
+        let wordGaps=gapCache.get(key);
+        if(!wordGaps){wordGaps=measureWordGaps(line,snapshot.text,engine.measure);gapCache.set(key,wordGaps);}
+        return {...line,wordGaps};
+      });
+      const result=analyzeRivers(lines,snapshot.selection);
+      return {...candidate,lines,rivers:result.count,score:candidate.score+result.cost};
+    }).sort((a,b)=>a.score-b.score):candidates;
+    let candidates=rank(search(undefined,preview,{sample,progress:report('Searching line breaks'),explore}));
     for(let pass=0;pass<2;pass++){
       const selected=selectDiverseCandidates(candidates,3,snapshot.selection);if(selected.length>=3||!selected.length)break;
       const avoid=new Set<number>(selected.flatMap(c=>c.lines.filter(l=>!l.final&&l.begin>=snapshot.selection.begin&&l.begin<snapshot.selection.end).map(l=>l.end)));
-      const alternatives=optimize(snapshot,options,engine.measure,divisions,avoid,preview,{sample,progress:report(`Searching alternatives ${pass+1}/2`)});
+      const alternatives=rank(search(avoid,preview,{sample,progress:report(`Searching alternatives ${pass+1}/2`)}));
       const unique=new Map();for(const c of [...candidates,...alternatives].sort((a,b)=>a.score-b.score)){const key=layoutKey(c,snapshot.selection);if(!unique.has(key))unique.set(key,c);}
       candidates=[...unique.values()];
     }

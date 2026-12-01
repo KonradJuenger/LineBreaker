@@ -24,6 +24,7 @@ test('capture → native preview → optimize → verify → apply works without
     await page.evaluate(()=>{(window as any).searchPreviews=[];window.flatterwerk.onCandidates(c=>{const apply=[...document.querySelectorAll('button')].find(b=>b.textContent==='Apply in Affinity');(window as any).searchPreviews.push({status:c[0]?.status,applyDisabled:apply?.disabled});});});
     await page.getByRole('button',{name:'Optimize paragraph',exact:true}).click();
     await expect(page.getByRole('status')).toContainText('verified candidates',{timeout:60000});
+    await expect(page.locator('.river-count')).toHaveText(/Space rivers\s+\d+/);
     await expect(page.getByRole('button',{name:'Apply in Affinity',exact:true})).toBeEnabled();
     const previews=await page.evaluate(()=>(window as any).searchPreviews);
     expect(previews.some((p:any)=>p.status==='estimated')).toBe(true);

@@ -1,6 +1,6 @@
 import type { OptimizerOptions } from './types';
 export const DEFAULTS: OptimizerOptions = {
-  previewUpdatesPerSecond: 12,
+  avoidRivers: true, avoidShortEndings: true, preferPunctuation: true,
   rhythm: 'natural', zone: 0.15, strength: 1, tolerance: 0.02,
   pattern: ['short', 'long', 'long'], includeFinal: false,
   tracking: { enabled: true, min: -10, max: 10 },
@@ -15,7 +15,7 @@ export function validateOptions(value: unknown): OptimizerOptions {
   const number = (v: number, min: number, max: number) => Number.isFinite(v) && v >= min && v <= max;
   if (!o || !['natural', 'alternating', 'short-long', 'long-short', 'custom'].includes(o.rhythm) ||
     !number(o.zone, 0.01, 0.5) || !number(o.strength, 0, 1) || !number(o.tolerance, 0, 0.2) ||
-    !Array.isArray(o.pattern) || !o.pattern.length || o.pattern.length > 12 || o.pattern.some(p => !['short', 'long'].includes(p)) ||
+    !Array.isArray(o.pattern) || !o.pattern.length || o.pattern.length > 12 || o.pattern.some(p => !['short', 'medium', 'long'].includes(p)) ||
     !['auto', 'de', 'en-us', 'en-gb'].includes(o.language) || !number(o.minPrefix, 2, 10) || !number(o.minSuffix, 2, 10) || !number(o.maxHyphens, 0, 10)) throw new Error('Invalid rhythm or hyphenation settings.');
   for (const [key, min, max] of [['tracking', -100, 100], ['widthScale', 0.9, 1.1], ['fontScale', 0.9, 1.1]] as const) {
     const l = o[key];
@@ -24,8 +24,10 @@ export function validateOptions(value: unknown): OptimizerOptions {
   for (const key of ['includeFinal', 'perLine', 'explicitBreaks', 'preserveLineCount', 'hyphenate'] as const) if (typeof o[key] !== 'boolean') throw new Error(`Invalid ${key}.`);
   if (!o.exceptions || typeof o.exceptions !== 'object' || Array.isArray(o.exceptions) || !Array.isArray(o.forbidden) || o.forbidden.some(x => typeof x !== 'string')) throw new Error('Invalid word exceptions.');
   for (const [word, divided] of Object.entries(o.exceptions)) if (typeof divided !== 'string' || divided.replaceAll('|', '') !== word || !divided.includes('|')) throw new Error(`Use | to mark approved divisions in “${word}”.`);
-  // Older saved settings and presets predate the preview-rate control.
-  const rate=o.previewUpdatesPerSecond===undefined?DEFAULTS.previewUpdatesPerSecond:o.previewUpdatesPerSecond;
-  if(!Number.isInteger(rate)||!number(rate,0,30))throw new Error('Preview updates per second must be a whole number from 0 to 30.');
-  return {...structuredClone(o),previewUpdatesPerSecond:rate};
+  const {previewUpdatesPerSecond: _legacyRate,...saved}=structuredClone(o as OptimizerOptions & {previewUpdatesPerSecond?:unknown});
+  for(const key of ['avoidRivers','avoidShortEndings','preferPunctuation'] as const){
+    if(saved[key]===undefined)saved[key]=DEFAULTS[key];
+    if(typeof saved[key]!=='boolean')throw new Error(`Invalid ${key}.`);
+  }
+  return saved;
 }

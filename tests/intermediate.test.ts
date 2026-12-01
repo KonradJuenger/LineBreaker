@@ -9,8 +9,11 @@ it('limits updates to the selected rate and can disable them',()=>{
   time=100;expect(allow()).toBe(true);
   expect(previewLimiter(0)()).toBe(false);
 });
-it('migrates older presets without changing their search settings and rejects invalid rates',()=>{
-  const {previewUpdatesPerSecond,...old}=DEFAULTS;
-  expect(validateOptions({...old,zone:.3})).toMatchObject({previewUpdatesPerSecond:12,zone:.3});
-  for(const rate of [-1,31,NaN,1.5,null])expect(()=>validateOptions({...DEFAULTS,previewUpdatesPerSecond:rate})).toThrow('updates per second');
+it('migrates older presets to the new paragraph rule defaults and drops their preview rate',()=>{
+  const {avoidRivers,avoidShortEndings,preferPunctuation,...old}=DEFAULTS;
+  const migrated=validateOptions({...old,zone:.3,previewUpdatesPerSecond:0});
+  expect(migrated).toMatchObject({avoidRivers,avoidShortEndings,preferPunctuation,zone:.3});
+  expect(migrated).not.toHaveProperty('previewUpdatesPerSecond');
+  expect(validateOptions({...migrated,avoidRivers:false}).avoidRivers).toBe(false);
+  expect(()=>validateOptions({...migrated,avoidRivers:null})).toThrow('Invalid avoidRivers');
 });

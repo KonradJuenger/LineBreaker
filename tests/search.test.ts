@@ -1,5 +1,5 @@
 import { describe, expect, it,vi } from 'vitest';
-import { optimize, target,scoreLine,scoreLayout } from '../src/core/search';
+import { optimize, prepareSearch,target,scoreLine,scoreLayout } from '../src/core/search';
 import { DEFAULTS, validateOptions } from '../src/shared/options';
 import type { DocumentSnapshot,LineMeasurement } from '../src/shared/types';
 const text = 'Small lines and larger lines form a rhythm with words and spaces between them.';
@@ -95,6 +95,20 @@ describe('rhythm search',()=>{
     expect(regularBest.lines.map(l=>l.width)).toEqual([14,14,14,14]);
     expect(optimize(constrained,options,(a,b)=>b-a)[0].lines.map(l=>l.text)).toEqual(['tiny','extraordinary','last']);
   });
+  it('treats a small zone miss gently while penalizing very early breaks',()=>{
+    const options={...DEFAULTS,zone:.2};
+    const line={width:80,available:100,tracking:0,widthScale:1,fontScale:1,paragraph:0,hyphen:false,final:false} as LineMeasurement;
+    const excess=(width:number)=>scoreLine({...line,width},[],options)-scoreLine(line,[],options);
+    expect(excess(78)).toBeLessThan(.05);
+    expect(excess(60)).toBeGreaterThan(8);
+    expect(excess(40)).toBeGreaterThan(30);
+  });
+  it('moves a short word to the next line when that removes an unnecessarily short line',()=>{
+    const input=inputFor('aaaaaaaaaaaa bbb cccccccccc ddddddddd eeeeeeee fff gggggggggg hhhhhhhhhhhhh iiiiiiii jjjjjjjjjjj',21);
+    const options={...DEFAULTS,hyphenate:false,tracking:fixed};
+    const best=optimize(input,options,(a,b)=>b-a)[0];
+    expect(best.lines.map(line=>line.width)).toEqual([12,14,18,14,13,20]);
+  });
   it('keeps the original line count and locked paragraphs with a tight height',()=>{
     const input=inputFor('aaaa aaaa aaaa aaaa aaaa\nunchanged',14,36);
     const options={...DEFAULTS,hyphenate:false,tracking:fixed};
@@ -105,14 +119,29 @@ describe('rhythm search',()=>{
     expect(results.length).toBeGreaterThan(0);
     for(const result of results){expect(result.lines).toHaveLength(3);expect(result.lines.at(-1)).toMatchObject({text:'unchanged',paragraph:1});}
   });
-  it('shapes each offset, break and adjustment at most once across the staged search',()=>{
+  it('reuses edge measurements across search stages and alternative rankings',()=>{
     const measured=new Set<string>();
     const input=inputFor((text+' ').repeat(8).trim(),90,1200);
-    const results=optimize(input,DEFAULTS,(a,b,h,adjustment)=>{
+    const search=prepareSearch(input,DEFAULTS,(a,b,h,adjustment)=>{
       const key=`${a}/${b}/${h}/${adjustment.tracking}`;
       expect(measured.has(key)).toBe(false);measured.add(key);
       return(b-a)*5+adjustment.tracking*.01;
     });
+    const results=search();
     expect(results.length).toBeGreaterThan(0);
+    const before=measured.size;
+    const avoid=new Set(results[0].lines.filter(line=>!line.final).map(line=>line.end));
+    const alternatives=search(avoid);
+    expect(alternatives.length).toBeGreaterThan(0);
+    expect(measured.size).toBe(before);
+    expect(alternatives.every(candidate=>candidate.lines.at(-1)?.next===input.text.length)).toBe(true);
+  });
+  it('honors no-hyphen exceptions for existing discretionary breaks',()=>{
+    const input=inputFor('discretionary\u00adhyphen fits',13);
+    const measure=(a:number,b:number,h:boolean)=>input.text.slice(a,b).replaceAll('\u00ad','').length+(h?1:0);
+    expect(optimize(input,{...DEFAULTS,tracking:fixed},measure).length).toBe(0);
+    input.frame.width=14;
+    expect(optimize(input,{...DEFAULTS,tracking:fixed},measure)[0]?.lines.some(line=>line.hyphen)).toBe(true);
+    expect(optimize(input,{...DEFAULTS,tracking:fixed,forbidden:['discretionaryhyphen']},measure)).toHaveLength(0);
   });
 });

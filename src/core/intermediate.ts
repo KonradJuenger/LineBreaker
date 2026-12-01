@@ -1,3 +1,5 @@
+export const LIVE_UPDATES_PER_SECOND = 12;
+
 /** Rate-limit updates at their source. A rate of zero disables updates. */
 export function previewLimiter(updatesPerSecond:number,now=Date.now){
   let lastTime=-Infinity;

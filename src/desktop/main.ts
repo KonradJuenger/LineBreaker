@@ -7,7 +7,7 @@ import type { Candidate, DocumentSnapshot, FontBinding, OptimizerOptions } from 
 import { validateOptions } from '../shared/options';
 import { AffinityService } from './affinity-service';
 import { selectDiverseCandidates } from '../core/diversity';
-import { previewLimiter } from '../core/intermediate';
+import { LIVE_UPDATES_PER_SECOND, previewLimiter } from '../core/intermediate';
 let window: BrowserWindow; let snapshot: DocumentSnapshot | null = null;
 let worker: Worker | null = null; let candidates: Candidate[] = []; const bindings: FontBinding[] = [];
 let affinity: AffinityService; let activeOperation = false; let cancelled = false;
@@ -60,7 +60,7 @@ if(primaryInstance)app.whenReady().then(async () => {
     if (!snapshot) throw new Error('Capture a frame or open a study first.');
     const captured=snapshot;
     const options = validateOptions(input);candidates=[];progress('Searching line breaks…');
-    const mayPreview=previewLimiter(options.previewUpdatesPerSecond);
+    const mayPreview=previewLimiter(LIVE_UPDATES_PER_SECOND);
     const estimated=await new Promise<Candidate[]>((resolve, reject) => {
       const active = new Worker(join(__dirname, 'worker.cjs'), { workerData: { snapshot, options, bindings } }); worker = active;
       let settled = false;

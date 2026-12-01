@@ -2,9 +2,9 @@ export type Rhythm = 'natural' | 'alternating' | 'short-long' | 'long-short' | '
 export type Language = 'de' | 'en-us' | 'en-gb';
 export interface Limits { enabled: boolean; min: number; max: number }
 export interface OptimizerOptions {
-  previewUpdatesPerSecond: number;
+  avoidRivers: boolean; avoidShortEndings: boolean; preferPunctuation: boolean;
   rhythm: Rhythm; zone: number; strength: number; tolerance: number;
-  pattern: ('short' | 'long')[]; includeFinal: boolean;
+  pattern: ('short' | 'medium' | 'long')[]; includeFinal: boolean;
   tracking: Limits; widthScale: Limits; fontScale: Limits;
   perLine: boolean; explicitBreaks: boolean; preserveLineCount: boolean;
   language: 'auto' | Language; hyphenate: boolean;
@@ -33,12 +33,15 @@ export interface DocumentSnapshot {
   rawBox?: { x: number; y: number; width: number; height: number };
 }
 export interface Adjustment { tracking: number; widthScale: number; fontScale: number }
+export interface WordGap {left:number;right:number}
 export interface LineMeasurement extends Adjustment {
+  wordGaps?: WordGap[];
   begin: number; end: number; next: number; text: string; width: number;
   available: number; x: number; y: number; height: number;
   hyphen: boolean; paragraph: number; final: boolean;
 }
 export interface Candidate {
+  rivers?: number;
   partial?: boolean;
   id: string; lines: LineMeasurement[]; score: number; changes: number;
   status: 'estimated' | 'verified' | 'rejected'; reason?: string; pdf?: string;

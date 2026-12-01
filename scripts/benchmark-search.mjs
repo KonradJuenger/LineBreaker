@@ -10,11 +10,11 @@ const bundle=baseline?resolve(baseline):join(directory,'search-benchmark.cjs');
 if(!baseline){
   await mkdir(directory,{recursive:true});
   await build({
-    stdin:{contents:"export {optimize} from './src/core/search'; export {makeMeasure} from './src/desktop/shaping'; export {DEFAULTS} from './src/shared/options';",resolveDir:process.cwd()},
+    stdin:{contents:"export {optimize,prepareSearch} from './src/core/search'; export {makeMeasure} from './src/desktop/shaping'; export {DEFAULTS} from './src/shared/options';",resolveDir:process.cwd()},
     outfile:bundle,bundle:true,platform:'node',format:'cjs',packages:'external',
   });
 }
-const {optimize,makeMeasure,DEFAULTS}=require(bundle);
+const {optimize,prepareSearch,makeMeasure,DEFAULTS}=require(bundle);
 const paragraph='Typography gives language a visible rhythm. Deliberate alternation of short and long lines brings structure to a paragraph, while a quieter edge suits continuous reading. The best setting depends on the words, the typeface, and the space available.';
 const german='Ein gleichmäßiger Satzspiegel entsteht durch die sorgfältige Abstimmung der Zeilen. Auch schmale Spalten sollen ruhig wirken. Worttrennungen können helfen, doch viele Trennstriche hintereinander stören den Lesefluss.';
 const cases=[
@@ -34,10 +34,22 @@ for(const [name,text,width,options] of cases){
   const engine=await makeMeasure(snapshot,[{postscript:'Georgia',path:join(process.env.WINDIR??'C:/Windows','Fonts','georgia.ttf'),index:0}]);
   try{
     let checks=0,firstLayout;
+    const measure=(...args)=>{checks++;return engine.measure(...args);};
+    if(engine.measure.widths)measure.widths=(a,b,h,styles)=>{
+      checks+=styles.length;
+      return engine.measure.widths(a,b,h,styles);
+    };
     const start=performance.now();
-    const results=optimize(snapshot,{...DEFAULTS,...options,hyphenate:false},(...args)=>{checks++;return engine.measure(...args);},new Map(),undefined,()=>{firstLayout??=Math.round(performance.now()-start);});
+    const settings={...DEFAULTS,...options,hyphenate:false};
+    const search=prepareSearch?.(snapshot,settings,measure);
+    const first=()=>{firstLayout??=Math.round(performance.now()-start);};
+    const results=search?search(undefined,first):optimize(snapshot,settings,measure,new Map(),undefined,first);
+    const ms=Math.round(performance.now()-start),firstChecks=checks;
     const best=results[0];
     const inner=best?.lines.filter(line=>!line.final).map(line=>line.width/line.available)??[];
-    console.log(JSON.stringify({name,ms:Math.round(performance.now()-start),firstLayout,checks,variants:results.length,lines:best?.lines.length,shortest:inner.length?+Math.min(...inner).toFixed(3):null,below55:inner.filter(ratio=>ratio<.55).length,score:best?+best.score.toFixed(3):null}));
+    const alternativeStart=performance.now();
+    if(search&&best)search(new Set(best.lines.filter(line=>!line.final).map(line=>line.end)));
+    const alternative=search&&best?{ms:Math.round(performance.now()-alternativeStart),checks:checks-firstChecks}:undefined;
+    console.log(JSON.stringify({name,ms,firstLayout,checks:firstChecks,alternative,variants:results.length,lines:best?.lines.length,shortest:inner.length?+Math.min(...inner).toFixed(3):null,below55:inner.filter(ratio=>ratio<.55).length,score:best?+best.score.toFixed(3):null}));
   }finally{engine.dispose();}
 }

@@ -42,6 +42,12 @@ small { display: block; font-size: 10px; color: var(--muted); font-weight: 400; 
 details { border-top: var(--rule); margin-top: 16px; padding-top: 12px; }
 summary { color: #333; font-size: 12px; cursor: pointer; padding: 4px 0; }
 details[open] > summary { margin-bottom: 12px; }
+.settings details { margin-top: 0; padding-top: 0; }
+.settings summary { padding: 11px 0; font-weight: 700; }
+.settings details[open] > summary { margin-bottom: 0; }
+.settings summary:hover { background: #f5f5f5; }
+.settings .zone-control { margin-bottom: 12px; }
+.settings fieldset > button { margin-top: 12px; }
 .workspace { container-type: inline-size; padding: 20px 24px; overflow: auto; min-width: 0; background: #f5f5f5; }
 .badge { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .04em; min-width: 56px; text-align: right; }
 .badge[data-state=verified] { color: oklab(.46 -.065 .035); }
@@ -125,3 +131,4 @@ footer span { flex: 1; color: var(--muted); font-size: 11px; overflow: hidden; t
 @container (max-width: 770px) {
   .previews { grid-template-columns: minmax(0, 1fr); }
 }
+.river-count { display: flex; justify-content: space-between; margin: -4px 0 12px; color: var(--muted); }

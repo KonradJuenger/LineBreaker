@@ -49,5 +49,9 @@ export function verifyCandidate(candidate: Candidate, actual: LineMeasurement[],
     if (Math.abs(a.width-planned.width)>widthTolerance) return reject(`Line ${i+1} differs by more than ${widthTolerance} pt.`);
     if (a.width>a.available+.001||a.y+a.height>snapshot.frame.height+.25) return reject('Candidate overflows its frame.');
   }
-  return { ...candidate,status:'verified',lines:actual.map((line,i)=>({...candidate.lines[i],width:line.width,y:line.y,height:line.height})) };
+  return { ...candidate,status:'verified',lines:actual.map((line,i)=>{
+    const estimated=candidate.lines[i];
+    const scale=estimated.width>0?line.width/estimated.width:1;
+    return {...estimated,width:line.width,x:line.x,y:line.y,height:line.height,wordGaps:estimated.wordGaps?.map(gap=>({left:gap.left*scale,right:gap.right*scale}))};
+  }) };
 }
