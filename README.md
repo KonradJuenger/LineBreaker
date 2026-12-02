@@ -14,10 +14,10 @@ The optimizer runs locally. It uses **MCP for communication** and **Affinity's J
 
 - **Flexible rhythm:** natural, automatic alternating, short–long, long–short and repeating custom patterns. Automatic alternation chooses the better starting direction for each paragraph.
 - **Two search modes:** Explicit searches within your rules. Implicit keeps your rhythm and Flatterzone and tries combinations of composition controls, then shows which settings and adjustments each result used.
-- **Flatterzone controls:** adjust the depth of the ragged edge in percent or millimeters. Soft bounds let nearby breaks compete while strongly penalizing lines that end far too early.
+- **Flatterzone controls:** adjust the depth of the ragged edge in percent or millimeters. Nearby breaks incur a small cost. One deep setback can cost more than several slight misses of the same combined depth.
 - **Breaks first:** the defaults preserve captured typography. Enable tracking and horizontal glyph scaling independently to compare adjusted variants with the best feasible break-only setting.
-- **Hyphenation controls:** offline German and English patterns, automatic language detection, manual overrides and word exceptions. Successive hyphenated lines receive increasing penalties, with a configurable hard limit.
-- **Paragraph quality:** penalizes tiny closing lines, stranded punctuation and rivers of aligned word spaces. The Lines panel shows the estimated river count for each result.
+- **Hyphenation controls:** offline German and English patterns, automatic language detection, manual overrides and word exceptions. The solver favors approved divisions and fragments of at least four letters. Consecutive and repeated hyphen endings cost more.
+- **Paragraph quality:** multiline paragraphs must end with at least two words. The solver checks visual paragraph cues, protects common word groups such as numbers with units, and weighs rivers of aligned word spaces. The Lines panel shows the estimated river count for each result.
 - **Distinct variants:** compare layouts with different line breaks. Tight constraints can leave fewer results to compare.
 - **Live feedback:** an activity indicator, live counters, and previews of promising layouts as the search progresses. The line-length graph shows how each line fits the Flatterzone.
 - **Reusable settings:** save named presets, reset earlier line breaks and apply changes as a single undoable action.
@@ -51,7 +51,7 @@ Launching again restores the existing window. Search settings survive reloads an
 5. Compare the estimated variants. Click **Verify in Affinity** for a native preview of the selected variant, or click **Apply in Affinity** to verify and apply it in one step.
 6. Adjust the settings and search again. Apply refreshes the captured paragraph automatically.
 
-Each Apply is one undoable action in Affinity. Use **Example text** to try the controls on a three-paragraph study before capturing a document.
+Each Apply is one undoable action in Affinity. Use **Example text** to try the controls on a three-paragraph study with about 65 characters per body line before capturing a document.
 
 ### Reset an earlier optimization
 
@@ -63,7 +63,11 @@ Paragraph breaks, ordinary hyphens and current typography are preserved. Reset i
 
 Implicit keeps the chosen rhythm and Flatterzone. The variant grid sits to the left of the text preview. It starts with **Line breaks only** and ends with wider tracking and glyph-width limits. Each row names the changes it permits and shows up to four distinct compositions in increasing cost order. Color and the numeric cost use the same scale across rows. Select a variant to see it in the preview and review its limits, actual adjustments, and search rules. Implicit detects the language from the source and leaves forced line breaks off. Switching back to Explicit restores the manual settings.
 
-The activity indicator stays visible during search and verification. **Exploring** previews show promising partial layouts. Once the search finds a complete layout, the preview shows it and can swap in an improvement. Previews and search counters update automatically.
+Each typography setting is tried with hyphenation off, with up to two divisions per paragraph and none on consecutive lines, and without a hard hyphenation cap. Every division still adds to the score.
+
+The activity indicator stays visible during search and verification. During search, the preview rotates through up to four of the lowest-cost complete layouts with Analysis visible, at up to eight updates per second. **Pause preview** freezes the displayed layout for inspection while the solver continues. The final result restores your selected preview mode.
+
+Each variant’s score opens its original layout. **++** keeps those line breaks and uses up to 6 thousandths of an em of tracking in either direction to refine the rhythm. It tries the selected pattern and can align neighboring line endings when that gives a closer fit. Select the score again to return to the original variant.
 
 Explicit line breaks are optional and off by default. You can also preserve the line count or include the final line in the rhythm. Word spacing and frame geometry are preserved.
 
@@ -75,7 +79,7 @@ Move the pointer over either preview to reveal the Flatterzone, then drag its in
 
 **Analysis** shows contour, breaks, spacing, and paragraph cues for the displayed text, with counts comparing the original and selected result. All overlays open together, and every hyphenated break is marked and carries a cost. Hover a callout for an explanation. The sidebar starts collapsed and opens when you select a finding or line. **Line metrics** shows a hideable strip beside either source. Its translucent labels flag applied tracking or scaling, hyphenated breaks, and Flatterzone shortfalls.
 
-Rhythm defaults to comparing neighboring line endings. A clear alternation can sit anywhere inside the Flatterzone, and an even run can score better than a shallow zigzag. Enable **Anchor rhythm to column edges** in Explicit mode to reward endings close to their targets. A long line aims for the outer edge, a short line for the inner edge, and a medium line for the midpoint. With Natural rhythm, the toggle favors the outer edge. Natural rhythm also looks for stair-step edges and accidental straight runs near the outer edge.
+Rhythm defaults to comparing neighboring line endings. A steady edge near the inner Flatterzone boundary can score better than a shallow zigzag. When the solver considers that even rhythm, lines closer to full width add cost. Larger setbacks and alternating steps far outside the intended depth also add cost. Enable **Anchor rhythm to column edges** in Explicit mode to reward endings close to their targets. A long line aims for the outer edge, a short line for the inner edge, and a medium line for the midpoint. With Natural rhythm, the toggle favors the outer edge. Unanchored Natural rhythm charges for stair steps, bulges, and accidental straight runs near the outer edge. Exposed one- and two-letter words and short hyphen fragments also add cost.
 
 **Fine-fit tracking and scaling** calculates per-line values within the enabled bounds and considers combinations when one adjustment falls short. Paragraph-wide adjustments use shared samples. The optimizer weighs the improved fit against the typography changes and verifies native results in Affinity on demand. On wider lines, breaks after punctuation get a small preference when they compete with similarly good breaks. [TypeSCHOOL on Flattersatz](https://typeschool.de/typografie-flattersatz-soll-flattern/)
 
@@ -87,7 +91,7 @@ HarfBuzz measures text from local font files. The search reuses feasible line me
 
 Verify and Apply check only the selected variant in a temporary Affinity document. PDF.js reads the resulting line boundaries and widths and renders the native preview with embedded fonts. A successful check is reused when applying a verified variant. If Affinity wraps the text differently, the rejected estimate stays available for comparison and you can try another variant.
 
-After Apply, the app checks that the result preserves verified line boundaries, matches widths within 0.25 pt, and fits the frame. A failed check triggers a rollback. A fingerprint of source text, formatting and geometry prevents applying a result to a changed document.
+After Apply, the app checks that the result preserves verified line boundaries, matches widths within 0.25 pt, and fits the frame. Frame-width checks allow 0.02 pt for small PDF measurement differences. A failed check triggers a rollback. A fingerprint of source text, formatting and geometry prevents applying a result to a changed document.
 
 ## Current limits
 

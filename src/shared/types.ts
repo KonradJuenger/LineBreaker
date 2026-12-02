@@ -13,6 +13,7 @@ export interface OptimizerOptions {
   perLine: boolean; explicitBreaks: boolean; preserveLineCount: boolean; allowFrameReflow: boolean;
   language: 'auto' | Language; hyphenate: boolean;
   minPrefix: number; minSuffix: number; maxHyphens: number | null;
+  maxHyphensPerParagraph?: number;
   exceptions: Record<string, string>; forbidden: string[];
 }
 export interface GlyphStyle {
@@ -56,6 +57,7 @@ export interface Candidate {
   searchPass?: number;
   report?: LayoutReport;
   breakOnly?: boolean;
+  refinement?: {originalId:string;before:number;after:number;evenFallback:boolean};
   rivers?: number;
   partial?: boolean;
   id: string; lines: LineMeasurement[]; score: number; changes: number;
@@ -77,6 +79,7 @@ export interface DesktopAPI {
   capture(): Promise<DocumentSnapshot>;
   demo(): Promise<DocumentSnapshot>;
   optimize(options: OptimizerOptions, mode?: SearchMode): Promise<Candidate[]>;
+  refine(candidateId: string): Promise<Candidate | null>;
   cancel(): Promise<void>;
   verify(candidateId: string): Promise<Candidate>;
   apply(candidateId: string): Promise<ApplyResult | ApplyRejected>;

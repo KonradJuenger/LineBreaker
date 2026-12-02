@@ -50,8 +50,10 @@ export function PdfPreview({file,snapshot,lines,options,showBlocks,showAnalysis,
       canvas.dataset.rendered='false';
       layer.dataset.rendered='false';
       const ratio=window.devicePixelRatio||1;
-      canvas.width=Math.ceil(viewport.width*ratio);canvas.height=Math.ceil(viewport.height*ratio);
-      canvas.style.width=`${viewport.width}px`;canvas.style.height=`${viewport.height}px`;
+      // Affinity's selection PDFs can have different crops for the same frame.
+      const frameWidth=width*previewScale,frameHeight=height*previewScale;
+      canvas.width=Math.ceil(frameWidth*ratio);canvas.height=Math.ceil(frameHeight*ratio);
+      canvas.style.width=`${frameWidth}px`;canvas.style.height=`${frameHeight}px`;
       const task=page.render({canvas,viewport,transform:[ratio,0,0,ratio,0,0],background:'#ffffff'});
       destroy=()=>{task.cancel();void pdf.destroy();};
       await task.promise;
@@ -84,7 +86,7 @@ export function PdfPreview({file,snapshot,lines,options,showBlocks,showAnalysis,
     }
     void render().catch(e=>{if(!disposed)setError(`Preview unavailable: ${e instanceof Error?e.message:String(e)}`);});
     return()=>{disposed=true;destroy?.();};
-  },[file]);
+  },[file,width,height]);
   const ready=showAnalysis&&geometry?.file===file?geometry:null;
   const analysis=showAnalysis&&lines?.length?(report??analyzeLayout(lines,options,snapshot.selection,snapshot)):null;
   const selection=proof.selection;
@@ -97,7 +99,7 @@ export function PdfPreview({file,snapshot,lines,options,showBlocks,showAnalysis,
       {ready&&analysis&&lines&&<AnalysisMarks analysis={analysis} lines={lines} baselineOffset={ready.baseline} xOffset={ready.xOffset} side={side} proof={proof}/>}
       <LinkedFrames snapshot={snapshot}/>
       {snapshot.frames?snapshot.frames.map(frame=><Flatterzone key={frame.nodeId} paper={paper} zone={options.zone} onChange={onZoneChange} bounds={{top:frame.top*previewScale,width:frame.width*previewScale,height:frame.height*previewScale}}/>):<Flatterzone paper={paper} zone={options.zone} onChange={onZoneChange}/>}
-      {rail&&lines&&geometry?.file===file&&<LineMetricsRail lines={lines} report={report} rail={rail} baseline={geometry.baseline}/>}
+      {rail&&lines&&geometry?.file===file&&<LineMetricsRail lines={lines} text={snapshot.text} report={report} rail={rail} baseline={geometry.baseline}/>}
       {error&&<p role="alert">{error}</p>}
   </div>;
 }

@@ -17,7 +17,7 @@ const proofDescriptions:Record<LayoutIssue,string>={
   cut:'This line recedes sharply between two longer neighbors.',
   ending:'The final line fills very little of the column.',
   singleWord:'One word sits alone on the last line of the paragraph.',
-  paragraph:'The last line leaves too little space to signal the paragraph break.',
+  paragraph:'The last line gives a weak visual cue for the next paragraph.',
   punctuation:'A punctuation mark is separated from the text it belongs with.',
   tip:'A very short word protrudes at the end of the line.',
   group:'The break may separate text that belongs together.',

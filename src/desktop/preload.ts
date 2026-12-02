@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {Candidate} from '../shared/types';
 function onCandidates(callback:(value:Candidate[])=>void){const listener=(_event:unknown,value:Candidate[])=>callback(value);ipcRenderer.on('candidates',listener);return()=>ipcRenderer.removeListener('candidates',listener);}
-const methods = ['state', 'connect', 'capture', 'demo', 'optimize', 'cancel', 'verify', 'apply', 'resetLineBreaks', 'addFont', 'savePreset', 'presets', 'readPdf'];
+const methods = ['state', 'connect', 'capture', 'demo', 'optimize', 'refine', 'cancel', 'verify', 'apply', 'resetLineBreaks', 'addFont', 'savePreset', 'presets', 'readPdf'];
 contextBridge.exposeInMainWorld('flatterwerk', { onCandidates, ...Object.fromEntries(methods.map(name => [name, (...args: unknown[]) => ipcRenderer.invoke(name, ...args)])), onConnection(callback:(value:boolean)=>void){const listener=(_event:unknown,value:boolean)=>callback(value);ipcRenderer.on('connection',listener);return()=>ipcRenderer.removeListener('connection',listener);}, onProgress(callback: (value: unknown) => void) { const listener = (_event: unknown, value: unknown) => callback(value); ipcRenderer.on('progress', listener); return () => ipcRenderer.removeListener('progress', listener); } });

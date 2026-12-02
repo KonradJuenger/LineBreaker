@@ -1,6 +1,8 @@
 import type { Candidate, DocumentSnapshot, LineMeasurement } from '../shared/types';
 export interface PositionedText { str: string; width: number; height: number; transform: number[] }
 const normalized = (s: string) => s.normalize('NFKC').replaceAll('\u00ad', '').replace(/\s+/gu, '');
+// Small PDF advance differences can put an otherwise exact-fit line just past the frame edge.
+export const PDF_FRAME_WIDTH_TOLERANCE_PT = .02;
 /** Fail closed: ambiguous extraction never enables application. Coordinates are PDF points. */
 export function extractLines(items: PositionedText[], snapshot: DocumentSnapshot): LineMeasurement[] {
   const rows: PositionedText[][] = [];
@@ -56,7 +58,7 @@ export function verifyCandidate(candidate: Candidate, actual: LineMeasurement[],
       if(owner<0)return reject('Candidate overflows a linked frame.');
       if(!candidate.options.allowFrameReflow&&owner!==snapshot.frames.reduce((owner,frame,index)=>frame.begin<=planned.begin?index:owner,0))return reject('Text moved to another linked frame.');
     }
-    if (a.width>a.available+.001||a.y+a.height>snapshot.frame.height+.25) return reject('Candidate overflows its frame.');
+    if (a.width>a.available+PDF_FRAME_WIDTH_TOLERANCE_PT||a.y+a.height>snapshot.frame.height+.25) return reject('Candidate overflows its frame.');
   }
   return { ...candidate,status:'verified',lines:actual.map((line,i)=>{
     const estimated=candidate.lines[i];

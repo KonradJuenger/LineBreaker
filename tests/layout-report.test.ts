@@ -3,6 +3,7 @@ import {analyzeLayout} from '../src/core/layout-analysis';
 import {DEFAULTS} from '../src/shared/options';
 import {reportCandidate} from '../src/core/candidate-report';
 import {METRIC_PROFILE} from '../src/core/metric-profile';
+import {scoreLayout} from '../src/core/search';
 import type {DocumentSnapshot,LineMeasurement,ParagraphStyle} from '../src/shared/types';
 
 const selection={begin:0,end:500};
@@ -27,6 +28,9 @@ it('distinguishes the bulging contour on p. 156 from an alternating outline',()=
   const balanced=[96,92,98,94,98,95,55].map((width,i)=>row(i,{width,final:i===6}));
   expect(analyzeLayout(bulge,DEFAULTS,selection).findings).toContainEqual(expect.objectContaining({issue:'bulge',line:3}));
   expect(analyzeLayout(balanced,DEFAULTS,selection).findings.some(f=>f.issue==='bulge')).toBe(false);
+  const withoutBulges={...METRIC_PROFILE,weights:{...METRIC_PROFILE.weights,bulge:0}};
+  expect(scoreLayout(bulge,DEFAULTS,selection)-scoreLayout(bulge,DEFAULTS,selection,undefined,withoutBulges))
+    .toBeCloseTo(METRIC_PROFILE.weights.bulge);
 });
 
 it('finds an exposed tiny word but leaves the same word alone on a supported line',()=>{
@@ -45,6 +49,45 @@ it('records a repeated division, split lengths, and rule severity',()=>{
   expect(report.lines[1].division).toMatchObject({word:'Apfel',streak:2,repeated:true});
   expect(report.findings).toContainEqual(expect.objectContaining({issue:'fragment',line:0,severity:'severe'}));
   expect(report.findings).toContainEqual(expect.objectContaining({issue:'repeated',lines:[0,1]}));
+});
+
+it('gives editorial word breaks and longer fragments lower costs',()=>{
+  const text='Typografie';
+  const source={text};
+  const split=(end:number)=>[row(0,{begin:0,end,next:end,text:text.slice(0,end)+'-',hyphen:true,breakKind:'pattern'})];
+  const score=(end:number,options=DEFAULTS)=>scoreLayout(split(end),options,selection,source);
+  expect(score(3)).toBeGreaterThan(score(4));
+  expect(score(2)).toBeGreaterThan(score(3));
+  expect(score(1)).toBeGreaterThan(score(2));
+  const options={...DEFAULTS,exceptions:{Typografie:'Typo|grafie'}};
+  expect(score(4,options)).toBeLessThan(score(4));
+  expect(analyzeLayout(split(4),options,selection,source).findings).toContainEqual(expect.objectContaining({
+    issue:'hyphen',values:{kind:'approved',word:text},cost:METRIC_PROFILE.weights.approvedHyphen,
+  }));
+});
+
+it('charges a repeated suffix and a river once in the ranked layout',()=>{
+  const lines=[row(0,{text:'one version ver-',hyphen:true}),row(1,{text:'one also überver-',hyphen:true}),row(2),row(3)]
+    .map(line=>({...line,wordGaps:[{left:31,right:34}]}));
+  const source={selection} as DocumentSnapshot;
+  const candidate=reportCandidate(source,{id:'comparison',lines,options:DEFAULTS,score:0,changes:0,status:'estimated'});
+  const report=candidate.report!;
+  expect(report.findings).toContainEqual(expect.objectContaining({issue:'repeated',values:{ending:'ver'},cost:METRIC_PROFILE.weights.repeated}));
+  expect(report.findings).toContainEqual(expect.objectContaining({issue:'hyphens',cost:METRIC_PROFILE.weights.hyphenRun}));
+  const noRiver=scoreLayout(lines,{...DEFAULTS,avoidRivers:false},selection);
+  const river=report.findings.find(finding=>finding.issue==='river')!;
+  expect(candidate.score-noRiver).toBeCloseTo(river.cost);
+});
+
+it.each([['am 2.','Oktober 2001'],['zum Preis von 200','000 Euro'],['in einem z.','B. markierten Fall'],['Georg von','Müggenburg kam']])
+('keeps together %s / %s when word-group scoring is enabled',(left,right)=>{
+  const lines=[row(0,{text:left}),row(1,{text:right,final:true})];
+  const report=analyzeLayout(lines,DEFAULTS,selection);
+  const group=report.findings.find(finding=>finding.issue==='group');
+  expect(group?.lines).toEqual([0,1]);
+  const disabled={...DEFAULTS,preferPunctuation:false};
+  expect(scoreLayout(lines,DEFAULTS,selection)-scoreLayout(lines,disabled,selection)).toBeCloseTo(group!.cost);
+  expect(analyzeLayout([{...lines[0],breakKind:'forced'},lines[1]],DEFAULTS,selection).findings.some(f=>f.issue==='group')).toBe(false);
 });
 
 it('marks and charges a single well-formed hyphenated break once',()=>{
@@ -71,7 +114,7 @@ it('labels spacing provenance and distinguishes a missing measurement from zero 
   expect(corrected.lines[2].spacing).toEqual({status:'unavailable'});
 });
 
-it('uses paragraph cues rather than penalizing a short last word',()=>{
+it('reports a single-word ending independently of the paragraph cue',()=>{
   const paragraphs=[style,{...style,begin:100,end:160}];
   const source={paragraphs,frame:{width:100,height:300}};
   const ambiguous=[row(0),row(1,{final:true}),row(2,{paragraph:1})];
@@ -79,8 +122,23 @@ it('uses paragraph cues rather than penalizing a short last word',()=>{
   const short=[ambiguous[0],{...ambiguous[1],width:24,text:'Gewitter.'},ambiguous[2]];
   const shortReport=analyzeLayout(short,DEFAULTS,selection,source);
   expect(shortReport.findings.some(f=>f.issue==='ending'||f.issue==='paragraph')).toBe(false);
-  expect(shortReport.findings).toContainEqual(expect.objectContaining({issue:'singleWord',line:1,severity:'warning',cost:0}));
+  expect(shortReport.findings).toContainEqual(expect.objectContaining({issue:'singleWord',line:1,severity:'severe'}));
   expect(analyzeLayout([short[1]],DEFAULTS,selection,source).findings.some(f=>f.issue==='singleWord')).toBe(false);
   const indented={...source,paragraphs:[style,{...paragraphs[1],first:10}]};
   expect(analyzeLayout(ambiguous,DEFAULTS,selection,indented).findings.some(f=>f.issue==='paragraph')).toBe(false);
+});
+
+it('scores the last line against the next paragraph style even outside rhythm',()=>{
+  const lines=[row(0),row(1,{final:true,width:86}),row(2,{paragraph:1})];
+  const next={...style,begin:100,end:160};
+  const plain={paragraphs:[style,next],glyphs:[{begin:0,end:160,size:10} as DocumentSnapshot['glyphs'][number]]};
+  const on=DEFAULTS,off={...on,avoidShortEndings:false};
+  const penalty=(rows:LineMeasurement[],source:typeof plain)=>scoreLayout(rows,on,selection,source)-scoreLayout(rows,off,selection,source);
+  const score=penalty(lines,plain);
+  expect(score).toBeGreaterThan(0);
+  expect(analyzeLayout(lines,on,selection,plain).findings.find(f=>f.issue==='paragraph')?.cost).toBeCloseTo(score);
+  expect(penalty(lines,{...plain,paragraphs:[style,{...next,before:6}]})).toBe(0);
+  expect(penalty(lines,{...plain,paragraphs:[style,{...next,first:12}]})).toBe(0);
+  const short=[lines[0],{...lines[1],width:11},lines[2]];
+  expect(penalty(short,{...plain,paragraphs:[style,{...next,first:12}]})).toBeGreaterThan(0);
 });

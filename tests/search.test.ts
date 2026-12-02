@@ -1,5 +1,6 @@
 import { describe, expect, it,vi } from 'vitest';
 import { optimize, prepareSearch,target,scoreLine,scoreLayout } from '../src/core/search';
+import {advanceRhythm,initialRhythmCosts,rhythmReading} from '../src/core/rhythm';
 import { DEFAULTS, validateOptions } from '../src/shared/options';
 import type { Adjustment,DocumentSnapshot,LineMeasurement } from '../src/shared/types';
 const text = 'Small lines and larger lines form a rhythm with words and spaces between them.';
@@ -22,13 +23,29 @@ describe('rhythm search',()=>{
       expect(score([80,80,80,80],rhythm)).toBeLessThan(score([95,99,95,99],rhythm));
     }
     expect(score([82,96,82,96],'short-long')).toBeLessThan(score([95,99,95,99],'short-long'));
+    expect(score([76,100,76,100],'short-long')).toBeLessThan(score([70,100,70,100],'short-long'));
+    expect(score([80,80,80,80],'short-long')).toBeLessThan(score([70,70,70,70],'short-long'));
     expect(score([80,100,80,100],'short-long',true)).toBeLessThan(score([80,80,80,80],'short-long',true));
   });
+  it('reserves the cheap even reading for an inset edge',()=>{
+    const options={...DEFAULTS,rhythm:'short-long' as const,zone:.2};
+    const line={available:100,x:0,final:false} as LineMeasurement;
+    const costs=(widths:number[])=>widths.map(width=>({...line,width})).reduce((costs,row,index,rows)=>
+      advanceRhythm(costs,row,rows[index-1],index,options),initialRhythmCosts);
+    const inset=costs([80,81,80,82]);
+    const shifted=costs([75,95,75,95]);
+    const full=costs([100,100,99,98,98,95,98,100]);
+    expect(rhythmReading(inset,options)).toBe('even');
+    expect(rhythmReading(shifted,options)).toBe('pattern');
+    expect(shifted[0]).toBeCloseTo(0);
+    expect(rhythmReading(full,options)).toBe('pattern');
+    expect(full[2]).toBeGreaterThan(full[0]);
+  });
   it('solves a width fit inside the limits instead of only sampling fixed settings',()=>{
-    const input=inputFor('aaa more',300);
+    const input=inputFor('aaa more words',300);
     const options={...DEFAULTS,hyphenate:false,anchorRhythm:true,widthScale:{enabled:true,min:.98,max:1.02}};
     const measure=(begin:number,end:number,_hyphen:boolean,style:Adjustment)=>
-      (end-begin>4?400:begin===0?297:100)*style.widthScale;
+      (begin===0?(end===3?297:400):100+end-begin)*style.widthScale;
     const fitted=optimize(input,options,measure)[0].lines[0];
     expect(fitted.width).toBeCloseTo(300,5);
     expect(fitted.widthScale).toBeCloseTo(300/297,6);
@@ -36,10 +53,10 @@ describe('rhythm search',()=>{
     expect(optimize(input,{...options,anchorRhythm:false},measure)[0].lines[0].width).toBe(297);
   });
   it('combines tracking and width scaling when either adjustment alone falls short',()=>{
-    const input=inputFor('aaa more',300);
+    const input=inputFor('aaa more words',300);
     const options={...DEFAULTS,anchorRhythm:true,tracking:{enabled:true,min:0,max:6},widthScale:{enabled:true,min:1,max:1.01}};
     const result=optimize(input,options,(begin,end,_hyphen,style)=>
-      ((end-begin>4?400:begin===0?294:100)+style.tracking*.6)*style.widthScale)[0].lines[0];
+      ((begin===0?(end===3?294:400):100+end-begin)+style.tracking*.6)*style.widthScale)[0].lines[0];
     expect(result.width).toBeCloseTo(300,5);
     expect(result.tracking).toBeGreaterThan(0);
     expect(result.tracking).toBeLessThanOrEqual(6);
@@ -65,7 +82,8 @@ describe('rhythm search',()=>{
     const line={width:100,available:100,x:0,tracking:0,widthScale:1,hyphen:false,final:false} as LineMeasurement;
     const lines=[100,80,100,80,100,80].map((width,i)=>({...line,width,paragraph:i<3?0:1}));
     const total=(rhythm:'alternating'|'short-long'|'long-short',items=lines)=>items.reduce((sum,l,i)=>sum+scoreLine(l,items.slice(0,i),{...DEFAULTS,rhythm,zone:.2}),0);
-    expect(total('alternating')).toBeCloseTo(7.2);
+    const natural=lines.reduce((sum,line)=>sum+scoreLine(line,[],{...DEFAULTS,zone:.2}),0);
+    expect(total('alternating')).toBeCloseTo(natural);
     expect(total('short-long')).toBeGreaterThan(0);expect(total('long-short')).toBeGreaterThan(0);
     const mixed=[100,91,79,98].map(width=>({...line,width,paragraph:0}));
     expect(total('alternating',mixed)).toBeCloseTo(Math.min(total('short-long',mixed),total('long-short',mixed)));
@@ -141,30 +159,75 @@ describe('rhythm search',()=>{
         }
       };
       scan(0,0,[]);
-      expect(optimize(input,options,(a,b)=>b-a)[0]?.score,`seed ${seed}`).toBeCloseTo(minimum,8);
+      const results=optimize(input,options,(a,b)=>b-a);
+      if(minimum===Infinity)expect(results,`seed ${seed}`).toHaveLength(0);
+      else expect(results[0]?.score,`seed ${seed}`).toBeCloseTo(minimum,8);
     }
   });
   it('fills natural lines and keeps the short line required by a long next word',()=>{
     const regular=inputFor('four four four four four four four four four four four four',15);
-    const constrained=inputFor('tiny extraordinary last',13);
+    const constrained=inputFor('tiny extraordinary last two',13);
     const options={...DEFAULTS,hyphenate:false,tracking:fixed};
     const regularBest=optimize(regular,options,(a,b)=>b-a)[0];
     expect(regularBest.lines.map(l=>l.width)).toEqual([14,14,14,14]);
-    expect(optimize(constrained,options,(a,b)=>b-a)[0].lines.map(l=>l.text)).toEqual(['tiny','extraordinary','last']);
+    expect(optimize(constrained,options,(a,b)=>b-a)[0].lines.map(l=>l.text)).toEqual(['tiny','extraordinary','last two']);
+  });
+  it('rebalances a single-word tail and leaves a standalone one-word paragraph eligible',()=>{
+    const options={...DEFAULTS,hyphenate:false,avoidShortEndings:false};
+    const measure=(begin:number,end:number)=>end-begin;
+    const input=inputFor('aaaa bbb cc\nSolo.',8);
+    expect(optimize(input,options,measure).map(candidate=>candidate.lines.map(line=>line.text)))
+      .toEqual([['aaaa','bbb cc','Solo.']]);
+    expect(optimize(inputFor('tiny extraordinary last',13),options,measure)).toEqual([]);
+  });
+  it('caps discretionary divisions per paragraph independently of the consecutive limit',()=>{
+    const input=inputFor('abcdefghi fit jklmnopqr now stuvwxyza end\nabcdefghi fit jklmnopqr now',8);
+    const measure=(begin:number,end:number,hyphen:boolean)=>end-begin+Number(hyphen);
+    const divisions=new Map([...input.text.matchAll(/[a-z]{9}/gu)].map(match=>[match.index+5,true]));
+    const options={...DEFAULTS,maxHyphens:1};
+    const unlimited=optimize(input,options,measure,divisions);
+    expect(unlimited[0]?.lines.filter(line=>line.hyphen).map(line=>line.paragraph)).toEqual([0,0,0,1,1]);
+    expect(optimize(input,{...options,maxHyphensPerParagraph:2},measure,divisions)).toHaveLength(0);
+    expect(optimize(input,{...options,maxHyphensPerParagraph:3},measure,divisions).length).toBeGreaterThan(0);
   });
   it('treats a small zone miss gently while penalizing very early breaks',()=>{
     const options={...DEFAULTS,zone:.2};
     const line={width:80,available:100,tracking:0,widthScale:1,paragraph:0,hyphen:false,final:false} as LineMeasurement;
     const excess=(width:number)=>scoreLine({...line,width},[],options)-scoreLine(line,[],options);
-    expect(excess(78)).toBeLessThan(.05);
+    expect(excess(78)).toBeLessThan(.15);
     expect(excess(60)).toBeGreaterThan(8);
     expect(excess(40)).toBeGreaterThan(30);
+  });
+  it('charges one deep setback more than the same shortfall spread across several lines',()=>{
+    const options={...DEFAULTS,zone:.165};
+    const available=270;
+    const inner=available*(1-options.zone);
+    const line={width:inner,available,tracking:0,widthScale:1,paragraph:0,hyphen:false,final:false} as LineMeasurement;
+    const excess=(points:number)=>scoreLine({...line,width:inner-points},[],options)-scoreLine(line,[],options);
+    expect(excess(1.4)+excess(3.6)).toBeLessThan(.15);
+    expect(excess(15)).toBeGreaterThan(3);
+    expect(excess(15)).toBeGreaterThan(8*3*excess(5));
+    expect(scoreLine({...line,width:inner-15,final:true},[],options)).toBe(0);
   });
   it('moves a short word to the next line when that removes an unnecessarily short line',()=>{
     const input=inputFor('aaaaaaaaaaaa bbb cccccccccc ddddddddd eeeeeeee fff gggggggggg hhhhhhhhhhhhh iiiiiiii jjjjjjjjjjj',21);
     const options={...DEFAULTS,hyphenate:false,tracking:fixed};
     const best=optimize(input,options,(a,b)=>b-a)[0];
     expect(best.lines.map(line=>line.width)).toEqual([12,14,18,14,13,20]);
+  });
+  it('keeps a number with its unit in the search beam',()=>{
+    const input=inputFor('shipping 14 kg today',100);
+    const widths:Record<string,number>={shipping:88,'14':8,kg:9,today:63};
+    const measure=(start:number,end:number)=>input.text.slice(start,end).split(' ')
+      .reduce((width,word)=>width+widths[word]+2,-2);
+    const best=(preferPunctuation:boolean)=>{
+      const options={...DEFAULTS,preferPunctuation};
+      const candidate=optimize(input,options,measure,new Map(),undefined,undefined,{beamWidth:1})[0];
+      expect(candidate.score).toBeCloseTo(scoreLayout(candidate.lines,options,input.selection,input));
+      return candidate.lines.map(line=>line.text);
+    };
+    expect(best(true)).toEqual(['shipping','14 kg today']);
+    expect(best(false)).toEqual(['shipping 14','kg today']);
   });
   it('keeps the original line count and locked paragraphs with a tight height',()=>{
     const input=inputFor('aaaa aaaa aaaa aaaa aaaa\nunchanged',14,36);

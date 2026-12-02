@@ -11,6 +11,9 @@ import { selectDiverseCandidates } from '../core/diversity';
 import {fitCapturedGaps} from './fit-gaps';
 import {greedyLayout} from '../core/greedy';
 import {makeMeasure} from './shaping';
+import {refineTracking,refinementTrackingLimit} from '../core/tracking-refinement';
+import {measureWordGaps} from '../core/typography';
+import {reportCandidate} from '../core/candidate-report';
 let window: BrowserWindow; let snapshot: DocumentSnapshot | null = null;
 let worker: Worker | null = null; let candidates: Candidate[] = []; const bindings: FontBinding[] = [];
 let affinity: AffinityService; let activeOperation = false; let cancelled = false;
@@ -42,9 +45,9 @@ async function verifySelection(captured:DocumentSnapshot,candidate:Candidate):Pr
 }
 function demo(): DocumentSnapshot {
   const passages = [
-    'Typography gives language a visible rhythm. A deliberate alternation of short and long lines can bring structure to a paragraph, while a quieter edge suits continuous reading. The best setting depends on the words, the typeface, and the space available.',
-    'Try reading the first paragraph without looking at the right margin. The line endings rarely announce themselves unless a short word sticks out or several breaks fall at almost the same place. In a narrow column, a well-placed hyphen can make a long compound easier to carry across two lines.',
-    'Then look at the paragraph as a whole. A few nearly equal lines can make a quiet stretch before the edge opens again. The last line has a different job because it marks the end of a thought. Moving a single word can change that cue and the rhythm of the lines above it.',
+    'Typography gives language a visible rhythm. A deliberate alternation of short and long lines can bring structure to a paragraph, while a quieter edge suits continuous reading. The best setting depends on the words, the typeface, and the space available. To see the effect, read the passage once for meaning and once for the shape of the column. Notice where a line finishes with a complete phrase and where it leaves a small word behind. A good line break gives the eye a place to turn without asking the reader to put the phrase back together.',
+    'Try reading this paragraph without looking at the right margin. The line endings rarely announce themselves unless a short word sticks out or several breaks fall at almost the same place. In a narrow column, a well-placed hyphen can make a long compound easier to carry across two lines. On a wider measure, a break after a comma may already do the work. Compare a few different layouts and notice where the punctuation gives you a pause. Then check whether the next line begins where you would expect the sentence to continue.',
+    'Then look at the paragraph as a whole. A few nearly equal lines can make a quiet stretch before the edge opens again. The last line has a different job because it marks the end of a thought. Moving a single word can change that cue and the rhythm of the lines above it. In Block view, follow the right edge down the column and notice which line draws your eye first. Switch back to Text and see what the words are doing at that spot. The line that looks out of place may be carrying a long word or a phrase that belongs together. Try a different variant and read it again before deciding.',
   ];
   const text = passages.join('\n');
   let end = 0;
@@ -54,7 +57,7 @@ function demo(): DocumentSnapshot {
     end += passage.length + (last ? 0 : 1);
     return { begin, end, left: 0, right: 0, first: 0, leading: 17, before: 0, after: last ? 0 : 8 };
   });
-  return { version: 1, id: 'demo', fingerprint: 'demo', name: '', text, positions: Array.from({ length: text.length + 1 }, (_, i) => i), glyphs: [{ begin: 0, end: text.length, family: 'Georgia', postscript: 'Georgia', style: 'Regular', size: 12, tracking: 0, scaleX: 1, scaleY: 1 }], paragraphs, selection: { begin: 0, end: text.length }, frame: { width: 270, height: 450 }, dpi: 72, warnings: ['Estimated study. Affinity verification is required before application.'], demo: true };
+  return { version: 1, id: 'demo', fingerprint: 'demo', name: '', text, positions: Array.from({ length: text.length + 1 }, (_, i) => i), glyphs: [{ begin: 0, end: text.length, family: 'Georgia', postscript: 'Georgia', style: 'Regular', size: 12, tracking: 0, scaleX: 1, scaleY: 1 }], paragraphs, selection: { begin: 0, end: text.length }, frame: { width: 370, height: 550 }, dpi: 72, warnings: ['Estimated study. Affinity verification is required before application.'], demo: true };
 }
 if(primaryInstance)app.whenReady().then(async () => {
   affinity=new AffinityService(app.isPackaged?process.resourcesPath:app.getAppPath());
@@ -121,11 +124,35 @@ if(primaryInstance)app.whenReady().then(async () => {
     candidates=(mode==='implicit'?estimated:selectDiverseCandidates(estimated,captured.demo?3:20,captured.selection))
       .map(candidate=>({...candidate,id:`${searchId}:${candidate.id}`}));
     if(!candidates.length)throw new Error(mode==='implicit'
-      ?'No layout fits this frame. Try a different rhythm, Flatterzone, or frame size.'
-      :'No layout fits the selected limits. Try wider typography limits or a different rhythm.');
+      ?'No layout fits this frame with at least two words on the last line of each multiline paragraph. Try resizing the frame.'
+      :'No layout fits the selected limits. Multiline paragraphs need at least two words on their last line. Try wider typography limits or resizing the frame.');
     progress(`${candidates.length} estimated candidates`,1,1);return candidates;
   }));
   ipcMain.handle('cancel', async () => {cancelled=true;await worker?.terminate();worker=null;progress('Cancelling…');});
+  ipcMain.handle('refine', (_event,id) => exclusive(async()=>{
+    const captured=snapshot;
+    const base=candidates.find(candidate=>candidate.id===id&&!candidate.refinement);
+    if(!captured||!base||base.partial)throw new Error('Select a complete variant first.');
+    const refinedId=base.id+'++';
+    const cached=candidates.find(candidate=>candidate.id===refinedId);
+    if(cached)return cached;
+    progress('Fitting rhythm with tracking…');
+    const engine=await makeMeasure(captured,bindings);
+    try{
+      const refined=refineTracking(base.lines,base.options,captured,engine.measure);
+      if(!refined)return null;
+      const lines=refined.lines.map((line,index)=>line===base.lines[index]?line:{...line,
+        wordGaps:measureWordGaps(line,captured.text,engine.measure),gapSource:'fitted estimate' as const});
+      const limit=refinementTrackingLimit;
+      const options={...base.options,perLine:true,tracking:base.options.tracking.enabled?base.options.tracking:{enabled:true,min:-limit,max:limit}};
+      const changes=lines.filter(line=>line.begin>=captured.selection.begin&&line.begin<captured.selection.end&&
+        (line.hyphen||line.tracking!==0||line.widthScale!==1)).length;
+      const candidate=reportCandidate(captured,{...base,id:refinedId,lines,changes,options,status:'estimated',pdf:undefined,
+        reason:undefined,breakOnly:false,refinement:{...refined.refinement,originalId:base.id}});
+      candidates.push(candidate);
+      return candidate;
+    }finally{engine.dispose();}
+  }));
   ipcMain.handle('verify', (_event,id) => exclusive(async()=>{
     const candidate=candidates.find(c=>c.id===id);
     if(!snapshot||snapshot.demo||!candidate)throw new Error('Capture an Affinity paragraph and select a variant first.');

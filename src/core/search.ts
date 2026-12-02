@@ -2,9 +2,9 @@ import type { Adjustment, BreakKind, Candidate, DocumentSnapshot, LineMeasuremen
 import { validateOptions } from '../shared/options';
 import { LIVE_UPDATES_PER_SECOND, previewLimiter } from './intermediate';
 import { hyphenationWords } from './language';
-import { analyzeRivers, inwardCut, strandedAtStart, strandedAtEnd } from './typography';
-import {edgeRelation} from './layout-analysis';
-import {METRIC_PROFILE} from './metric-profile';
+import {analyzeRivers, bulgeProjection, describeDivision, divisionCost, divisionEnding, edgeRelation, fragmentCost, inwardCut, isSingleWord, letters, paragraphCue, strandedAtStart, strandedAtEnd, wordGroupCost, type TypographyContext} from './typography';
+import {METRIC_PROFILE, type MetricProfile} from './metric-profile';
+import {PDF_FRAME_WIDTH_TOLERANCE_PT} from './verification';
 import {advanceRhythm,bestRhythmCost,initialRhythmCosts,type RhythmCosts} from './rhythm';
 import {adjustments,adjustmentCost,widthFitter} from './width-fit';
 export {target} from './rhythm';
@@ -16,87 +16,136 @@ export interface SearchProgress {line:number;visited:number;total:number;compari
 interface SearchObserver {
   beamWidth?: number;
   progress?: (progress: SearchProgress) => void;
-  explore?: (candidate: Candidate) => void;
+  leaders?: (candidates: Candidate[]) => void;
   sample?: () => boolean;
 }
-interface ScoringContext {local:LineMeasurement[];count:number;rhythm:RhythmCosts;hyphens:number}
-const emptyContext:ScoringContext={local:[],count:0,rhythm:initialRhythmCosts,hyphens:0};
-function advanceScore(context:ScoringContext,line:LineMeasurement,rhythm:RhythmCosts):ScoringContext{
+interface ScoringContext {
+  previous?:LineMeasurement;beforePrevious?:LineMeasurement;thirdPrevious?:LineMeasurement;fourthPrevious?:LineMeasurement;previousCost?:LineCost;
+  count:number;rhythm:RhythmCosts;hyphens:number;divisions:number;divisionRun:number;
+}
+const emptyContext:ScoringContext={count:0,rhythm:initialRhythmCosts,hyphens:0,divisions:0,divisionRun:0};
+function advanceScore(context:ScoringContext,line:LineMeasurement,rhythm:RhythmCosts,cost:LineCost):ScoringContext{
   return {
-    local:[...context.local.slice(-1),line],count:context.count+1,
-    rhythm,
+    previous:line,beforePrevious:context.previous,count:context.count+1,
+    thirdPrevious:context.beforePrevious,fourthPrevious:context.thirdPrevious,
+    rhythm,previousCost:cost,
     hyphens:line.hyphen?context.hyphens+1:0,
+    divisions:context.divisions+Number(line.hyphen),
+    divisionRun:cost.ending===null?0:context.divisionRun+1,
   };
 }
-function baseLineCost(line:LineMeasurement,o:OptimizerOptions,includeHyphenCost=true):number {
+function baseLineCost(line:LineMeasurement,o:OptimizerOptions):number {
   const ratio = line.width / line.available;
-  if (ratio > 1.0001) return Infinity;
-  const divided=line.hyphen||line.breakKind==='literal hyphen';
-  let cost = (includeHyphenCost&&divided ? METRIC_PROFILE.weights.hyphen : 0) + (line.final ? 0 : 1.2);
+  if(line.geometrySource==='native PDF'?line.width>line.available+PDF_FRAME_WIDTH_TOLERANCE_PT:ratio>1.0001)return Infinity;
+  let cost = line.final ? 0 : 1.2;
   cost += adjustmentCost(line)*(o.fitTypography ? .65 : 1);
+  if(o.preferPunctuation&&!line.final){
+    const text=line.text??'';
+    if(strandedAtEnd.test(text))cost+=3;
+    if(!line.hyphen&&line.available>=180&&ratio>=.7&&!/[,.;:!?–—][»”’'"\])]*$/u.test(text))cost+=.18;
+  }
   if(line.final&&!o.includeFinal)return cost;
-  // Let a word fall slightly outside the zone without paying the same rate
-  // as a line that ends far inside the column.
+  // Keep small misses cheap and let deep misses dominate the contour cost.
   const shortfall=Math.max(0,1-o.zone-ratio);
   const beyondShoulder=Math.max(0,shortfall-Math.max(.025,o.tolerance));
-  return cost+75*shortfall**2+440*beyondShoulder**2;
+  // Charge deep setbacks even when a wide Flatterzone allows them.
+  const setback=Math.max(0,.90-ratio);
+  return cost+24*setback**2+75*shortfall**2+3600*beyondShoulder**2;
 }
-export function scoreLine(line: LineMeasurement, previous: LineMeasurement[], o: OptimizerOptions,prepared?:ScoringContext,base?:number,nextRhythm?:RhythmCosts): number {
-  let cost=base??baseLineCost(line,o);
-  if(line.hyphen){let streak=prepared?.hyphens??0;if(!prepared)for(let i=previous.length-1;i>=0&&previous[i].paragraph===line.paragraph&&previous[i].hyphen;i--)streak++;cost+=3*streak*streak;}
-  const ratio=line.width/line.available;
-  const followsLine=previous.at(-1)?.paragraph===line.paragraph;
+type LineCost={base:number;strandedStart:boolean;ending:string|null;shortFragment:boolean;tinyWord:boolean};
+function prepareLineCost(line:LineMeasurement,options:OptimizerOptions,profile:MetricProfile,context?:TypographyContext,nextText=''):LineCost{
+  const ending=divisionEnding(line);
   const text=line.text??'';
-  if(o.preferPunctuation){
-    if(followsLine&&strandedAtStart.test(text))cost+=3;
-    if(!line.final&&strandedAtEnd.test(text))cost+=3;
-    if(!line.final&&!line.hyphen&&line.available>=180&&ratio>=.7&&!/[,.;:!?–—][»”’'"\])]*$/u.test(text))cost+=.18;
+  let base=baseLineCost(line,options),shortFragment=false,tinyWord=false;
+  if(ending!==null){
+    let breakKind=line.breakKind;
+    if(line.hyphen&&context?.text!==undefined){
+      const {kind,before,after}=describeDivision(line,context.text,options);
+      breakKind=kind;
+      const minimum=Math.min(before??Infinity,after??Infinity);
+      shortFragment=minimum<profile.preferredFragment;
+      if(shortFragment&&kind!=='approved')base+=fragmentCost(minimum,profile);
+    }
+    base+=divisionCost(breakKind,profile);
+  }else if(!line.final){
+    const length=letters(text.match(/\S+$/u)?.[0]??'');
+    tinyWord=length>0&&length<=2;
   }
+  if(options.avoidShortEndings&&context)base+=paragraphCue(line,options,context,profile)?.cost??0;
+  if(options.preferPunctuation&&!line.final){
+    base+=wordGroupCost(line,context?.text?.slice(line.next,line.next+32)??nextText,profile);
+  }
+  return {base,strandedStart:options.preferPunctuation&&strandedAtStart.test(text),ending,shortFragment,tinyWord};
+}
+export function scoreLine(line: LineMeasurement, previous: LineMeasurement[], o: OptimizerOptions,prepared?:ScoringContext,known?:LineCost,nextRhythm?:RhythmCosts,profile=METRIC_PROFILE): number {
+  const {base,strandedStart,ending}=known??prepareLineCost(line,o,profile);
+  let cost=base;
+  const lastLine=prepared?prepared.previous:previous.at(-1);
+  const followsLine=lastLine?.paragraph===line.paragraph;
+  const lastCost=prepared?.previousCost??(followsLine?prepareLineCost(lastLine!,o,profile):undefined);
+  if(ending!==null&&followsLine){
+    let streak=prepared?.divisionRun??0;
+    if(!prepared)for(let i=previous.length-1;i>=0&&previous[i].paragraph===line.paragraph&&divisionEnding(previous[i])!==null;i--)streak++;
+    cost+=profile.weights.hyphenRun*streak**2;
+    if(ending&&lastCost?.ending===ending)cost+=profile.weights.repeated;
+  }
+  const text=line.text??'';
+  if(line.final&&followsLine&&isSingleWord(text))return Infinity;
+  if(followsLine&&strandedStart)cost+=3;
   if(line.final&&!o.includeFinal)return cost;
-  const local = prepared?.local??previous.filter(l => l.paragraph === line.paragraph);
-  const count=prepared?.count??local.length;
-  if(local.length>=2)cost+=600*inwardCut(local[local.length-2],local[local.length-1],line,o)**2;
-  if(o.rhythm!=='natural'||o.anchorRhythm){
-    const before=prepared?.rhythm??local.reduce((costs,row,i)=>advanceRhythm(costs,row,local[i-1],i,o),initialRhythmCosts);
-    const after=nextRhythm??advanceRhythm(before,line,local.at(-1),count,o);
-    cost+=bestRhythmCost(after,o)-bestRhythmCost(before,o);
-  }else if (local.length >= 2) {
-    const a=local.at(-2)!,b=local.at(-1)!;
-    if((o.includeFinal||!a.final&&!b.final)){
-      const relation=edgeRelation(a,b,line,Math.max(a.available,b.available,line.available,1));
-      if(relation.step)cost+=.7;
-      if(relation.flat&&[a,b,line].every(row=>row.width/row.available>.96))cost+=.9;
-      const variation=Math.max(Math.abs(relation.first),Math.abs(relation.second));
-      if(relation.turn&&variation>=.01&&variation<Math.min(.06,o.zone*.4))cost+=.55;
+  const local=prepared?undefined:previous.filter(l=>l.paragraph===line.paragraph);
+  const last=prepared?.previous??local?.at(-1);
+  const penultimate=prepared?.beforePrevious??local?.at(-2);
+  const relation=penultimate&&last&&(o.includeFinal||!penultimate.final&&!last.final)?edgeRelation(penultimate,last,line,profile):undefined;
+  if(penultimate&&last){
+    cost+=600*inwardCut(penultimate,last,line,o)**2;
+    if(relation&&relation.projection>=profile.exposedEdge){
+      if(lastCost?.shortFragment)cost+=profile.weights.tip;
+      if(lastCost?.tinyWord)cost+=profile.weights.tip*(1+relation.projection);
     }
   }
-  if (local.length) cost += Math.abs(line.tracking - local.at(-1)!.tracking) / 40;
+  if(o.rhythm!=='natural'||o.anchorRhythm){
+    const before=prepared?.rhythm??local!.reduce((costs,row,i)=>advanceRhythm(costs,row,local![i-1],i,o),initialRhythmCosts);
+    const after=nextRhythm??advanceRhythm(before,line,last,prepared?.count??local!.length,o);
+    cost+=bestRhythmCost(after,o)-bestRhythmCost(before,o);
+  }else if(relation&&penultimate&&last){
+    if(relation.step)cost+=profile.weights.stair;
+    if(relation.flat&&[penultimate,last,line].every(row=>row.width/row.available>profile.flatFill))cost+=profile.weights.flat;
+    const variation=Math.max(Math.abs(relation.first),Math.abs(relation.second));
+    if(relation.turn&&variation>=.01&&variation<Math.min(.06,o.zone*.4))cost+=.55;
+    const a=prepared?.fourthPrevious??local?.at(-4),b=prepared?.thirdPrevious??local?.at(-3);
+    if(a&&b&&(o.includeFinal||!a.final&&!b.final)&&bulgeProjection(a,b,penultimate,last,line,profile))cost+=profile.weights.bulge;
+  }
+  if(last)cost+=Math.abs(line.tracking-last.tracking)/40;
   return cost;
 }
-export function scoreLayout(lines:LineMeasurement[],options:OptimizerOptions,selection:DocumentSnapshot['selection'],includeHyphenCost=true):number {
+export function scoreLayout(lines:LineMeasurement[],options:OptimizerOptions,selection:DocumentSnapshot['selection'],source?:TypographyContext,profile=METRIC_PROFILE):number {
   let score=options.avoidRivers?analyzeRivers(lines,selection).cost:0;
   let context=emptyContext,paragraph=-1;
-  for(const line of lines){
+  for(const [index,line] of lines.entries()){
     if(line.paragraph!==paragraph){context=emptyContext;paragraph=line.paragraph;}
-    const rhythm=advanceRhythm(context.rhythm,line,context.local.at(-1),context.count,options);
-    if(line.begin>=selection.begin&&line.begin<selection.end)score+=scoreLine(line,context.local,options,context,baseLineCost(line,options,includeHyphenCost),rhythm);
-    context=advanceScore(context,line,rhythm);
+    const rhythm=advanceRhythm(context.rhythm,line,context.previous,context.count,options);
+    const next=lines[index+1];
+    const cost=prepareLineCost(line,options,profile,source,next?.paragraph===line.paragraph?next.text:undefined);
+    if(line.begin>=selection.begin&&line.begin<selection.end)score+=scoreLine(line,emptyLines,options,context,cost,rhythm,profile);
+    context=advanceScore(context,line,rhythm,cost);
   }
   return score;
 }
+const emptyLines:LineMeasurement[]=[];
 type Divisions=ReadonlyMap<number,boolean|'approved'|'pattern'>;
 export function optimize(snapshot: DocumentSnapshot, options: OptimizerOptions, measure: Measure, divisions: Divisions = new Map(), avoidBreaks?:ReadonlySet<number>,onCandidate?:(candidate:Candidate)=>void,observer?:SearchObserver): Candidate[] {
   return prepareSearch(snapshot,options,measure,divisions)(avoidBreaks,onCandidate,observer);
 }
 
 /** Reuse measured line options when a later pass favors different break positions. */
-export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions,measure:Measure,divisions:Divisions=new Map()) {
+export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions,measure:Measure,divisions:Divisions=new Map(),profile=METRIC_PROFILE) {
   const o = validateOptions(options);
   const typography = adjustments(o);
   const fit=o.fitTypography&&o.perLine&&typography.length>1?widthFitter(o,typography):undefined;
-  type Move = {line:LineMeasurement; style:number; base:number; blankHeight:number};
+  type Move = {line:LineMeasurement; style:number; cost:LineCost; blankHeight:number};
   type MoveSet = {moves:Move[];byStyle:Move[][];paragraph:number;locked:boolean};
-  type State = {lines:LineMeasurement[]; score:number; y:number; style:number; key:string; context:ScoringContext};
+  type State = {parent?:State; count:number; lineY:number; score:number; y:number; style:number; key:string; context:ScoringContext};
   // Empty paragraphs occupy vertical space but have no visible PDF line.
   const blanks=new Map<number,{next:number;height:number}>();
   for(let i=snapshot.paragraphs.length-1;i>=0;i--){
@@ -109,10 +158,10 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
   }
   const initialBlank=blanks.get(0);
   const start=initialBlank?.next??0;
-  const initial:State={lines:[],score:0,y:initialBlank?.height??0,style:-1,key:'',context:emptyContext};
-  function makeMove(line:LineMeasurement,style:number,base:number):Move{
+  const initial:State={count:0,lineY:0,score:0,y:initialBlank?.height??0,style:-1,key:'',context:emptyContext};
+  function makeMove(line:LineMeasurement,style:number):Move{
     const blank=blanks.get(line.next);
-    return {line:blank?{...line,next:blank.next}:line,style,base,blankHeight:blank?.height??0};
+    return {line:blank?{...line,next:blank.next}:line,style,cost:prepareLineCost(line,o,profile,snapshot),blankHeight:blank?.height??0};
   }
   const expectedLines=o.preserveLineCount?snapshot.originalLines?.length:undefined;
   const active=(line:LineMeasurement)=>line.begin>=snapshot.selection.begin&&line.begin<snapshot.selection.end;
@@ -158,11 +207,21 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
     return {end,next,hyphen,breakKind};
   });
   const positions=[...new Set([start,...boundaries.map(b=>b.next),...[...original.values()].map(l=>l.next),...[...blanks.values()].map(blank=>blank.next)])].sort((a,b)=>a-b);
+  const paragraphs=new Map<number,number>();
+  let paragraphIndex=0;
+  for(const begin of positions){
+    while(paragraphIndex<snapshot.paragraphs.length&&snapshot.paragraphs[paragraphIndex].end<=begin)paragraphIndex++;
+    const paragraph=snapshot.paragraphs[paragraphIndex];
+    if(paragraph&&begin>=paragraph.begin)paragraphs.set(begin,paragraphIndex);
+  }
+  const linked=snapshot.frames;
+  const containers=linked??[{top:0,height:snapshot.frame.height,width:snapshot.frame.width,begin:0,nodeId:''}];
+  const allFrames=containers.map((_,index)=>index);
   function getMoves(begin:number,onMeasure:()=>void,frameWidth=snapshot.frame.width):MoveSet{
     const cacheKey=begin+'/'+frameWidth;
     const cached=measureCache.get(cacheKey);
     if(cached)return cached;
-    const paragraph=snapshot.paragraphs.findIndex(p=>begin>=p.begin&&begin<p.end);
+    const paragraph=paragraphs.get(begin)!;
     const p=snapshot.paragraphs[paragraph];
     const locked=begin<snapshot.selection.begin||begin>=snapshot.selection.end;
     const group:MoveSet={moves:[],byStyle:[],paragraph,locked};
@@ -170,7 +229,7 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
     if(!p)return group;
     if(locked){
       const line=original.get(begin);
-      if(line)group.moves.push(makeMove(line,-1,0));
+      if(line)group.moves.push(makeMove(line,-1));
       if(snapshot.originalLines)return group;
     }
     const first=begin===p.begin;
@@ -185,6 +244,7 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
       if(end>boundary)break;
       const final=!hyphen&&next>=boundary;
       if(locked&&hyphen)continue;
+      if(!locked&&!first&&final&&breakKind!=='forced'&&isSingleWord(snapshot.text.slice(begin,end)))continue;
       let styles=locked?[{tracking:0,widthScale:1}]:typography;
       let widths=measure.widths?.(begin,end,hyphen,styles);
       // The production shaper has positive Latin advances. Leave room for
@@ -210,7 +270,7 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
           final:final&&breakKind!=='forced',hyphen,paragraph,
           breakKind:breakKind==='forced'?breakKind:final?'paragraph':!hyphen&&/[-‐‑]$/u.test(text)?'literal hyphen':breakKind,
           geometrySource:'shaped estimate'};
-        const move=makeMove(line,style,locked?0:baseLineCost(line,o));
+        const move=makeMove(line,style);
         group.moves.push(move);
         if(!o.perLine)(group.byStyle[style]??=[]).push(move);
       }
@@ -223,10 +283,13 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
     const groups=new Map<string,{best:State[];lowest:State;seen:Set<string>}>();
     paths.sort((a,b)=>a.score-b.score);
     for(const path of paths){
-      const last=path.lines.at(-1);
+      const last=path.context.previous;
       const staysInParagraph=last&&last.next<snapshot.paragraphs[last.paragraph].end;
       const frameGroup=snapshot.frames?.findIndex(f=>path.y<f.top+f.height)??0;
-      const groupKey=`${frameGroup}/${expectedLines===undefined?'':path.lines.length}/${!o.perLine&&staysInParagraph?path.style:''}`;
+      const styleGroup=!o.perLine&&staysInParagraph?path.style:'';
+      const hyphenGroup=staysInParagraph&&o.maxHyphens!==null?path.context.hyphens:'';
+      const budgetGroup=staysInParagraph&&o.maxHyphensPerParagraph!==undefined?path.context.divisions:'';
+      const groupKey=`${frameGroup}/${expectedLines===undefined?'':path.count}/${styleGroup}/${hyphenGroup}/${budgetGroup}`;
       const identity=o.perLine&&last?path.key+'/'+path.style:path.key;
       let group=groups.get(groupKey);
       if(!group){group={best:[],lowest:path,seen:new Set()};groups.set(groupKey,group);}
@@ -246,29 +309,35 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
     const complete=new Map<string,State>();
     let comparisons=0,visited=0,depth=0,layouts=0;
     let previewScore=Infinity;
-    let frontier:State|undefined,shownFrontier:State|undefined;
     const maySample=observer?.sample??previewLimiter(LIVE_UPDATES_PER_SECOND);
-    const previewFloor=Math.max(.35,1-o.zone-Math.max(.09,2*o.tolerance));
+    let leadersChanged=false;
+    let publishedLeaders:State[]=[];
     function progress(force=false){
       if(!observer||(!force&&!maySample()))return;
-      observer.progress?.({line:depth,visited,total:snapshot.text.length,comparisons,layouts});
-      if(!force&&!complete.size&&observer.explore&&frontier&&frontier!==shownFrontier){
-        shownFrontier=frontier;
-        if(frontier.lines.every(line=>line.final||!active(line)||line.width>=previewFloor*line.available)){
-          observer.explore({...toCandidate(frontier,'exploring'),partial:true});
+      if(observer.leaders&&leadersChanged){
+        leadersChanged=false;
+        const leaders=bestPaths(5);
+        if(leaders.length!==publishedLeaders.length||leaders.some((state,index)=>state!==publishedLeaders[index])){
+          publishedLeaders=leaders;
+          observer.leaders(leaders.map((state,index)=>toCandidate(state,`intermediate-${index}`)));
         }
       }
+      observer.progress?.({line:depth,visited,total:snapshot.text.length,comparisons,layouts});
     }
     function toCandidate(state:State,id:string):Candidate{
-      const lines=state.lines;
-      return {id,lines,score:scoreLayout(lines,o,snapshot.selection),changes:lines.filter(line=>active(line)&&(line.tracking!==0||line.widthScale!==1||line.hyphen)).length,status:'estimated',options:o};
+      const lines=new Array<LineMeasurement>(state.count);
+      for(let node=state;node.parent;node=node.parent)lines[node.count-1]={...node.context.previous!,y:node.lineY};
+      // The accumulated score excludes rivers until active lines receive measured gaps.
+      const score=avoidBreaks?scoreLayout(lines,o,snapshot.selection,snapshot,profile):state.score;
+      return {id,lines,score,changes:lines.filter(line=>active(line)&&(line.tracking!==0||line.widthScale!==1||line.hyphen)).length,status:'estimated',options:o};
     }
+    const bestPaths=(limit:number)=>[...complete.values()].sort((a,b)=>a.score-b.score).slice(0,limit);
     function record(state:State){
       layouts++;
       const prior=complete.get(state.key);
-      if(!prior||state.score<prior.score)complete.set(state.key,state);
+      if(!prior||state.score<prior.score){complete.set(state.key,state);leadersChanged=true;}
       if(complete.size>200){
-        const keep=[...complete.values()].sort((a,b)=>a.score-b.score).slice(0,100);
+        const keep=bestPaths(100);
         complete.clear();
         for(const path of keep)complete.set(path.key,path);
       }
@@ -276,7 +345,8 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
 
     const fixed=window?new Map(window.baseline.filter((_,i)=>i<window.first||i>window.last).map(line=>[line.begin,line])):undefined;
     const reflowStart=window?.baseline[window.first].begin,reflowEnd=window?.baseline[window.last].next;
-    const comparisonBudget=window?100_000:2_000_000;
+    const comparisonBudget=window?150_000:3_000_000;
+    const onMeasure=()=>{if((++comparisons&127)===0)progress();};
     function pass(limit:number){
       const pending=new Map<number,State[]>([[start,[initial]]]);
       for(const begin of positions){
@@ -285,35 +355,36 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
         if(!paths)continue;
         pending.delete(begin);
         const pinned=fixed?.get(begin);
-        const paragraph=snapshot.paragraphs.findIndex(p=>begin>=p.begin&&begin<p.end);
+        const paragraph=paragraphs.get(begin)!;
         const p=snapshot.paragraphs[paragraph];
         if(!p)continue;
         const survivors=prune(paths,limit);
-        if(observer?.explore&&!complete.size&&survivors[0]?.lines.length)frontier=survivors[0];
+        const availableFrames=linked?.length&&!o.allowFrameReflow?[containers.reduce((owner,f,i)=>f.begin<=begin?i:owner,0)]:allFrames;
+        const measured=new Map<number,MoveSet>();
+        if(window&&!pinned&&(begin<reflowStart!||begin>=reflowEnd!))continue;
         for(const state of survivors){
-          const containers=snapshot.frames??[{top:0,height:snapshot.frame.height,width:snapshot.frame.width,begin:0,nodeId:''}];
-          for(const [frameIndex,container] of containers.entries()){
+          const scoring=state.context.previous?.paragraph===paragraph?state.context:emptyContext;
+          const sameParagraph=scoring.count>0;
+          const count=state.count+1;
+          const frameY=state.y+(begin===p.begin?p.before:0);
+          for(const frameIndex of availableFrames){
+            const container=containers[frameIndex];
             if(container.top+container.height<state.y-.001)continue;
-            if(snapshot.frames&&!o.allowFrameReflow){
-              const owner=containers.reduce((owner,f,i)=>f.begin<=begin?i:owner,0);
-              if(frameIndex!==owner)continue;
-            }
-            const {moves,locked,byStyle}=getMoves(begin,()=>{if((++comparisons&127)===0)progress();},container.width);
-            const scoring=state.lines.at(-1)?.paragraph===paragraph?state.context:emptyContext;
-            const sameParagraph=scoring.local.length>0;
-            if(window&&!pinned&&(begin<reflowStart!||begin>=reflowEnd!))continue;
+            let group=measured.get(frameIndex);
+            if(!group){group=getMoves(begin,onMeasure,container.width);measured.set(frameIndex,group);}
+            const {moves,locked,byStyle}=group;
             const eligible=!locked&&!o.perLine&&sameParagraph?(byStyle[state.style]??[]):moves;
-            for(const {line,style,base,blankHeight} of eligible){
+            for(const {line,style,cost:lineCost,blankHeight} of eligible){
               if(complete.size&&comparisons>=comparisonBudget)return;
               comparisons++;
               if((comparisons&127)===0)progress();
               if(pinned&&(line.next!==pinned.next||line.end!==pinned.end||line.hyphen!==pinned.hyphen||line.tracking!==pinned.tracking||line.widthScale!==pinned.widthScale))continue;
               if(window&&!pinned&&line.next>reflowEnd!)continue;
-              if(line.hyphen&&!locked&&o.maxHyphens!==null&&scoring.hyphens>=o.maxHyphens)continue;
-              const count=state.lines.length+1;
+              if(line.hyphen&&!locked&&((o.maxHyphens!==null&&scoring.hyphens>=o.maxHyphens)||
+                (o.maxHyphensPerParagraph!==undefined&&scoring.divisions>=o.maxHyphensPerParagraph)))continue;
               if(expectedLines!==undefined&&(count>expectedLines||count===expectedLines&&line.next<snapshot.text.length))continue;
-              let y=state.y+(begin===p.begin?p.before:0);
-              if(snapshot.frames){
+              let y=frameY;
+              if(linked){
                 if(!o.allowFrameReflow&&line.next>(containers[frameIndex+1]?.begin??snapshot.text.length))continue;
                 // Native flow advances only when the next line no longer fits.
                 if(containers.slice(0,frameIndex).some(f=>Math.max(y,f.top)+line.height<=f.top+f.height+.001))continue;
@@ -323,9 +394,9 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
               if(y+line.height>snapshot.frame.height+0.001)continue;
               const nextY=y+line.height+(line.next>=p.end?p.after:0)+blankHeight;
               if(blankHeight&&nextY>snapshot.frame.height+0.001)continue;
-              const rhythm=advanceRhythm(scoring.rhythm,line,scoring.local.at(-1),scoring.count,o);
-              const cost=locked?0:scoreLine(line,state.lines,o,scoring,base,rhythm)+(avoidBreaks?.has(line.end)&&!line.final ? .8 : 0);
-              const next={lines:[...state.lines,{...line,y}],score:state.score+cost,y:nextY,style,key:`${state.key},${line.end}:${line.hyphen?1:0}`,context:advanceScore(scoring,line,rhythm)};
+              const rhythm=advanceRhythm(scoring.rhythm,line,scoring.previous,scoring.count,o);
+              const cost=locked?0:scoreLine(line,emptyLines,o,scoring,lineCost,rhythm,profile)+(avoidBreaks?.has(line.end)&&!line.final ? .8 : 0);
+              const next={parent:state,count,lineY:y,score:state.score+cost,y:nextY,style,key:`${state.key},${line.end}:${line.hyphen?1:0}`,context:advanceScore(scoring,line,rhythm,lineCost)};
               visited=Math.max(visited,line.next);depth=Math.max(depth,count);
               if(line.next>=snapshot.text.length){
                 if(expectedLines===undefined||count===expectedLines)record(next);
@@ -348,10 +419,10 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
     progress(true);
     pass(window?4:observer?.beamWidth??2);
     publish();
-    if(!window&&observer?.beamWidth===undefined)pass(20);
+    if(!window&&observer?.beamWidth===undefined){progress(true);pass(32);}
     publish();
     progress(true);
-    return [...complete.values()].sort((a,b)=>a.score-b.score).slice(0,100)
+    return bestPaths(100)
       .map((state,index)=>toCandidate(state,`candidate-${index}`)).sort((a,b)=>a.score-b.score);
   };
 }

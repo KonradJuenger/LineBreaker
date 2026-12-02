@@ -1,10 +1,106 @@
-import type {LineMeasurement,OptimizerOptions,WordGap} from '../shared/types';
+import type {DocumentSnapshot,LineMeasurement,OptimizerOptions,WordGap} from '../shared/types';
+import type {MetricProfile} from './metric-profile';
 import type {Measure} from './search';
 
 export const shortEndingRatio = .35;
 export const strandedAtStart = /^[,.;:!?%)\]»”’]/u;
 export const strandedAtEnd = /[([{«„“‘]$/u;
+export const isSingleWord = (text:string) => text.match(/[\p{L}\p{N}]\S*/gu)?.length===1;
+export const letters=(text:string)=>[...text.normalize('NFC').matchAll(/\p{L}/gu)].length;
+export const edge=(line:LineMeasurement)=>line.x+line.width;
+export type TypographyContext = Partial<Pick<DocumentSnapshot,'text'|'paragraphs'|'glyphs'|'frame'>>;
 export interface RiverPoint extends WordGap { line: number }
+
+export function edgeRelation(previous:LineMeasurement,middle:LineMeasurement,next:LineMeasurement,profile:MetricProfile){
+  const measure=Math.max(previous.available,middle.available,next.available,1);
+  const first=(edge(middle)-edge(previous))/measure, second=(edge(next)-edge(middle))/measure;
+  return {measure,first,second,cut:Math.max(0,Math.min(-first,second)),projection:Math.max(0,Math.min(first,-second)),
+    flat:Math.max(Math.abs(first),Math.abs(second),Math.abs(first+second))<profile.nearEdge,
+    step:Math.abs(first)>=profile.nearEdge&&Math.abs(second)>=profile.nearEdge&&first*second>0,
+    turn:first*second<0};
+}
+
+export function describeDivision(line:LineMeasurement,text:string|undefined,options:OptimizerOptions){
+  const kind=line.breakKind??(line.hyphen?'native division':line.final?'paragraph':/[-‐‑]$/u.test(line.text)?'literal hyphen':'space');
+  const fragment=/[\p{L}\p{M}\u00ad]/u;
+  let start=line.end,end=line.next;
+  if(line.hyphen&&text){
+    while(start>0&&fragment.test(text[start-1]))start--;
+    while(end<text.length&&fragment.test(text[end]))end++;
+  }
+  const beforePart=text?.slice(start,line.end).replaceAll('\u00ad','');
+  const afterPart=text?.slice(line.next,end).replaceAll('\u00ad','');
+  const word=beforePart&&afterPart?beforePart+afterPart:null;
+  const before=beforePart&&word?letters(beforePart):null;
+  const after=afterPart&&word?letters(afterPart):null;
+  const approved=word&&options.exceptions[word]?.split('|').slice(0,-1).some((_,i,arr)=>letters(arr.slice(0,i+1).join(''))===before);
+  return {kind:approved?'approved' as const:kind,word,offset:before,before,after};
+}
+
+export function divisionEnding(line:LineMeasurement){
+  const literal=line.breakKind==='literal hyphen'||(line.breakKind===undefined&&!line.final&&/[-‐‑]$/u.test(line.text));
+  if(!line.hyphen&&!literal)return null;
+  const fragment=(line.text?.match(/[\p{L}\p{M}]+(?=[-‐‑]?$)/u)?.[0]??'').normalize('NFC').toLowerCase();
+  return [...fragment].slice(-3).join('');
+}
+
+export function fragmentCost(minimum:number,profile:MetricProfile){
+  return minimum===1?profile.weights.singleLetter:profile.weights.shortFragment*(profile.preferredFragment-minimum)**2;
+}
+
+export function divisionCost(kind:LineMeasurement['breakKind'],profile:MetricProfile){
+  return kind==='approved'?profile.weights.approvedHyphen:profile.weights.hyphen;
+}
+
+const month=/^(?:Januar(?:y)?|Februar(?:y)?|März|March|April|Mai|May|Juni|June|Juli|July|August|September|Oktober|October|November|Dezember|December)(?=\s|$|[,.;])/iu;
+const unit=/^(?:[µμm]?g|kg|mm|cm|km|m|ml|l|ms|s|min|h|Hz|kHz|MHz|°[CF]|Uhr)(?=$|\s|[,.;:!?%)»”])/u;
+const abbreviation=/^(?:d\. h\.|z\. B\.|u\. a\.|u\. U\.|z\. T\.|s\. o\.|e\. g\.|i\. e\.|M\. A\.)(?=$|\s|[,;:!?])/u;
+
+export function wordGroupCost(line:LineMeasurement,nextText:string,profile:MetricProfile){
+  if(line.final||line.breakKind==='forced'||line.hyphen)return 0;
+  const ending=line.text??'';
+  const trailingInitial=ending.match(/(?:^|\s)(\p{L}\.)$/u)?.[1];
+  if(trailingInitial&&abbreviation.test(trailingInitial+' '+nextText))return profile.weights.wordGroup;
+  const startsWithName=/^\p{Lu}/u.test(nextText);
+  if(startsWithName&&/(?:^|\s)(?:Dr|Prof|Mr|Mrs|Ms|St)\.$/u.test(ending))return profile.weights.title;
+  if(startsWithName&&/(?:^|\s)(?:\p{Lu}\.|von|van|de)$/u.test(ending))return profile.weights.name;
+  if(/^(?:Ph\.D\.|M\.\s*A\.)(?=$|\s|[,.;])/u.test(nextText))return profile.weights.wordGroup;
+  if(/(?:^|\s)[A-Z]{1,4}[-‐]$/u.test(ending)&&/^\d/u.test(nextText))return profile.weights.wordGroup;
+  if(/(?:^|\s)\d{1,2}\.$/u.test(ending)){
+    if(/^(?:0?[1-9]|1[0-2])\./u.test(nextText)||month.test(nextText))return profile.weights.wordGroup;
+    if(/(?:^|\s)\d{1,2}\.\s+\d{1,2}\.$/u.test(ending)&&/^\d{4}(?=$|\s|[.,;:)])/u.test(nextText))return profile.weights.wordGroup;
+  }
+  if(!/\d$/u.test(ending))return 0;
+  if(unit.test(nextText))return profile.weights.wordGroup;
+  if(/(?:^|\s)\d{1,3}$/u.test(ending)&&/^\d{3}(?=$|\s|[.,;:!?)])/u.test(nextText))return profile.weights.wordGroup;
+  return 0;
+}
+
+export function bulgeProjection(a:LineMeasurement,b:LineMeasurement,peak:LineMeasurement,d:LineMeasurement,e:LineMeasurement,profile:MetricProfile){
+  const middle=edge(peak);
+  if(!(edge(a)<edge(b)&&edge(b)<middle&&middle>edge(d)&&edge(d)>edge(e)))return 0;
+  const projection=middle-Math.max(edge(a),edge(e));
+  return projection>=Math.max(a.available,b.available,peak.available,d.available,e.available,1)*profile.exposedEdge?projection:0;
+}
+
+export function paragraphCue(line:LineMeasurement,options:OptimizerOptions,context:TypographyContext,profile:MetricProfile){
+  if(!line.final||line.breakKind==='forced')return;
+  const style=context.paragraphs?.[line.paragraph],next=context.paragraphs?.[line.paragraph+1];
+  if(!next||(style?.after??0)+next.before>=.1||context.text!==undefined&&!context.text.slice(next.begin,next.end).trim())return;
+  if(next.first<-.1)return;
+  const indent=next.first>.1;
+  const limit=indent?next.left+next.first:line.x+line.available*(1-options.zone);
+  const clearance=indent?edge(line)-limit:limit-edge(line);
+  const em=context.glyphs?.find(g=>g.begin<line.end&&g.end>=line.end)?.size??0;
+  const target=Math.max(line.available*profile.paragraphCue,em);
+  if(clearance>=target)return;
+  const cost=options.avoidShortEndings?profile.weights.paragraph*Math.min(2,(target-clearance)/target):0;
+  return {clearance,target,limit,indent,cost};
+}
+
+export function riverStepCost(depth:number){
+  return depth<3?0:Math.min(3,.8+(depth-3)*.65);
+}
 
 export function inwardCut(before:LineMeasurement,middle:LineMeasurement,after:LineMeasurement,options:OptimizerOptions){
   if(middle.paragraph!==before.paragraph||middle.paragraph!==after.paragraph||middle.final||(after.final&&!options.includeFinal))return 0;
@@ -50,7 +146,7 @@ export function analyzeRivers(lines:LineMeasurement[],selection:{begin:number;en
       const depth=(closest?.depth??0)+1;
       if(closest)used.add(closest);
       if(depth===3)count++;
-      if(depth>=3)cost+=Math.min(3,.8+(depth-3)*.65);
+      cost+=riverStepCost(depth);
       const path=rivers?(closest?.path??[]):undefined;
       if(path){
         path.push({line:index,left,right});

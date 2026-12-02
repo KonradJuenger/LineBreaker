@@ -22,7 +22,7 @@ The header puts example, capture, and reset actions on the left and optimize, ve
 
 The line inspector covers the original and the result, including lines with no finding. It lists fit, contour, word, break, spacing, paragraph, and adjustment measurements with evidence source where available. Each proof has expandable category totals and paragraph measurements.
 
-Original and Result share a hideable strip of line measurements anchored to their baselines. Its space stays reserved while hidden. Fill stays neutral. Applied tracking and glyph-width changes, hyphenated breaks, and Flatterzone shortfalls use small translucent labels. A row opens the full inspector. Individual hyphenated breaks get their own Analysis marks and cost.
+Original and Result share a hideable strip of line measurements anchored to their baselines. Its space stays reserved while hidden. Each row shows the line number and character count. Applied tracking and glyph-width changes, hyphenated breaks, and Flatterzone shortfalls use small translucent labels. A row opens the full inspector. Individual hyphenated breaks get their own Analysis marks and cost.
 
 Explicit and Implicit share the rhythm and Flatterzone controls. Explicit exposes edge anchoring and fine typography fitting alongside the rule controls and presets. The variants panel sits left of the preview. The Implicit grid runs from fewer to wider permissions vertically and from lower to higher cost across four columns. Tinted cells pair the shared cost scale with numeric values. The selected variant shows its limits and actual adjustments.
 
@@ -32,6 +32,6 @@ The readout shows actual frame dimensions, search time, cumulative comparisons, 
 
 The line profile has a fixed 0–100% axis; each point is a line's width divided by its available width. Its shaded region represents the Flatterzone.
 
-The search activity mark indicates ongoing work. Exploration previews show leading partial paths until the search finds a complete layout. Partial paths cannot be applied. Preview and counter updates are capped automatically. Do not add simulated activity.
+The search activity mark indicates ongoing work. Once complete layouts are available, the preview rotates among the lowest-cost results with Analysis visible. Updates are capped at eight per second. The preview can be paused to inspect a layout, and the final search result restores the selected preview mode. Do not add simulated activity.
 
 At narrower window widths, place the variants panel below the preview and arrange measurements in two rows.

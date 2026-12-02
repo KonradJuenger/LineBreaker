@@ -32,12 +32,9 @@ export function implicitSettings(intent:Intent,hasOriginal:boolean):OptimizerOpt
     {avoidRivers:false}, {avoidShortEndings:false}, {preferPunctuation:false},
     {includeFinal:true}, ...(hasOriginal?[{preserveLineCount:true}]:[]),
   ];
-  const divisions:Partial<OptimizerOptions>[]=[
-    {hyphenate:false},
-    {minPrefix:4,minSuffix:4,maxHyphens:1},
-    {minPrefix:4,minSuffix:5,maxHyphens:2},
-    {minPrefix:5,minSuffix:5},
-  ];
+  const noHyphenation={hyphenate:false};
+  const limitedHyphenation={minPrefix:4,minSuffix:4,maxHyphens:1,maxHyphensPerParagraph:2};
+  const hyphenationPasses=[noHyphenation,limitedHyphenation,{}];
   const tracking={enabled:true,min:-6,max:6};
   const typography={tracking,widthScale:{enabled:true,min:.99,max:1.01}};
   const permissionSets=Array.from({length:4},(_,mask)=>{
@@ -45,19 +42,21 @@ export function implicitSettings(intent:Intent,hasOriginal:boolean):OptimizerOpt
     typographyAxes.forEach((axis,index)=>{if(mask&(1<<index))allowed[axis]=typography[axis];});
     return allowed;
   });
-  const permissions=permissionSets.flatMap(settings=>[settings,{...settings,hyphenate:false}]);
-  const refinements=permissions.map((settings,index)=>{
+  const permissions=permissionSets.flatMap(settings=>hyphenationPasses.map(pass=>({...settings,...pass})));
+  const refinements=permissionSets.flatMap((settings,index)=>[
+    {...settings,...(index%2===0?{minPrefix:5,minSuffix:5}:limitedHyphenation)},
+    {...settings,...noHyphenation},
+  ]).map((settings,index)=>{
     const guard=guards[index%guards.length];
-    const division=divisions[(index+3)%divisions.length];
-    return {...settings,...guard,...division,hyphenate:settings.hyphenate&&(division.hyphenate??true),
+    return {...settings,...guard,
       anchorRhythm:index%2===1,includeFinal:index===3||Boolean(guard.includeFinal),
       tolerance:index%2===0 ? .035 : .012,strength:index%4===0 ? .72 : 1,
       perLine:index!==2&&index!==4,fitTypography:index!==6};
   });
   const edgeFits=permissionSets.slice(1).map(settings=>({...settings,anchorRhythm:true}));
   const wide={...permissionSets[3],tracking:{enabled:true,min:-10,max:10},widthScale:{enabled:true,min:.98,max:1.02}};
-  return [...permissions,...refinements,...edgeFits,wide,{...wide,anchorRhythm:true},
-    {...wide,hyphenate:false},{...wide,hyphenate:false,anchorRhythm:true}];
+  return [...permissions,...refinements,...edgeFits,...hyphenationPasses.map(pass=>({...wide,...pass})),
+    {...wide,...noHyphenation,anchorRhythm:true},{...wide,anchorRhythm:true}];
 }
 
 function composition(candidate:Candidate,scope:Scope){
@@ -98,13 +97,6 @@ export function groupImplicitCandidates(candidates:Candidate[],scope:Scope){
     if(group)group.push(candidate);
     else groups.set(key,[candidate]);
   }
-  return [...groups.values()].flatMap(group=>{
-    const selected=selectImplicitCandidates(group,IMPLICIT_VARIANTS_PER_GROUP,scope);
-    if(selected.length===0||selected.some(candidate=>candidate.options.anchorRhythm))return selected;
-    const seen=new Set(selected.map(candidate=>composition(candidate,scope)));
-    const edgeFit=group.filter(candidate=>candidate.options.anchorRhythm&&!seen.has(composition(candidate,scope)))
-      .sort((a,b)=>a.score-b.score||a.changes-b.changes)[0];
-    return edgeFit?[...selected.slice(0,IMPLICIT_VARIANTS_PER_GROUP-1),edgeFit]:selected;
-  })
+  return [...groups.values()].flatMap(group=>selectImplicitCandidates(group,IMPLICIT_VARIANTS_PER_GROUP,scope))
     .sort((a,b)=>a.score-b.score||a.changes-b.changes);
 }

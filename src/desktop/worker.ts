@@ -1,5 +1,6 @@
-import { parentPort, workerData } from 'node:worker_threads';
+import { parentPort, Worker, workerData } from 'node:worker_threads';
 import { readFile } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
 import { prepareSearch } from '../core/search';
 import { makeMeasure } from './shaping';
 import { resolveLanguage,hyphenationWords } from '../core/language';
@@ -9,17 +10,96 @@ import {measureWordGaps} from '../core/typography';
 import {reportCandidate} from '../core/candidate-report';
 import {METRIC_PROFILE,type MetricProfile} from '../core/metric-profile';
 import {groupImplicitCandidates,implicitSettings} from '../core/implicit-search';
-import type {Candidate,DocumentSnapshot,FontBinding,OptimizerOptions,SearchMode} from '../shared/types';
+import type {Candidate,DocumentSnapshot,FontBinding,OptimizerOptions,SearchMode,SearchTelemetry} from '../shared/types';
+
+const byScore=(a:Candidate,b:Candidate)=>a.score-b.score||a.changes-b.changes;
+function sendProgress(stats:SearchTelemetry){
+  parentPort!.postMessage({type:'progress',stats,stage:`${stats.phase} · line ${Math.max(1,stats.line)} · ${stats.visited}/${stats.total} characters · ${stats.comparisons.toLocaleString('en-US')} checks · ${(stats.elapsedMs/1000).toFixed(1)}s`});
+}
+function finish(candidates:Candidate[]){
+  parentPort!.postMessage({candidates:candidates.map((candidate,index)=>({...candidate,id:'candidate-'+index}))});
+}
+function livePreview(scope:DocumentSnapshot['selection'],partitioned=false){
+  const mayPreview=previewLimiter(LIVE_UPDATES_PER_SECOND);
+  let leaders:{key:string;candidate:Candidate}[]=[];
+  let shown:Candidate|undefined;
+  let lastKey:string|undefined;
+  function showNext(){
+    if(!leaders.length)return;
+    const last=leaders.findIndex(entry=>entry.key===lastKey);
+    const entry=leaders[(last+1)%leaders.length];
+    if(entry.candidate===shown||!mayPreview())return;
+    shown=entry.candidate;lastKey=entry.key;
+    if(partitioned)parentPort!.postMessage({type:'leaders',candidates:leaders.map(leader=>leader.candidate)});
+    else parentPort!.postMessage({type:'preview',candidate:{...entry.candidate,id:'live-'+entry.key}});
+  }
+  function offer(candidates:Candidate[]){
+    const best=new Map(leaders.map(entry=>[entry.key,entry.candidate]));
+    for(const candidate of candidates){
+      const key=layoutKey(candidate,scope);
+      const prior=best.get(key);
+      if(!prior||byScore(candidate,prior)<0)best.set(key,candidate);
+    }
+    leaders=[...best].sort((a,b)=>byScore(a[1],b[1])).slice(0,4).map(([key,candidate])=>({key,candidate}));
+    showNext();
+  }
+  return {offer,showNext};
+}
+
+type Partition={index:number;count:number};
+type WorkerOutput={type:'progress';stats?:SearchTelemetry}|{type:'leaders';candidates:Candidate[]}|{candidates:Candidate[]}|{error:string};
+async function parallelImplicit(snapshot:DocumentSnapshot,count:number,started:number){
+  const preview=livePreview(snapshot.selection);
+  const updates=new Map<number,SearchTelemetry>();
+  const mayReport=previewLimiter(LIVE_UPDATES_PER_SECOND);
+  let latest:SearchTelemetry|undefined;
+  function report(force=false){
+    if(!latest||(!force&&!mayReport()))return;
+    let comparisons=0,layouts=0;
+    for(const update of updates.values()){comparisons+=update.comparisons;layouts+=update.layouts;}
+    sendProgress({...latest,comparisons,layouts,elapsedMs:Date.now()-started});
+  }
+  const workers:Worker[]=[];
+  const timer=setInterval(preview.showNext,1000/LIVE_UPDATES_PER_SECOND);
+  let found:Candidate[];
+  try{
+    const tasks=Array.from({length:count},(_,index)=>new Promise<Candidate[]>((resolve,reject)=>{
+      const worker=new Worker(__filename,{workerData:{...workerData,partition:{index,count}}});
+      workers.push(worker);
+      worker.on('message',(message:WorkerOutput)=>{
+        if('type' in message){
+          if(message.type==='leaders')preview.offer(message.candidates);
+          else if(message.stats){latest=message.stats;updates.set(index,latest);report();}
+        }else if('error' in message)reject(new Error(message.error));
+        else {preview.offer(message.candidates.slice(0,4));resolve(message.candidates);}
+      });
+      worker.once('error',reject);
+      worker.once('exit',code=>reject(new Error(`Search worker exited (${code}).`)));
+    }));
+    found=(await Promise.all(tasks)).flat().sort((a,b)=>a.searchPass!-b.searchPass!);
+  }finally{
+    clearInterval(timer);
+    await Promise.all(workers.map(worker=>worker.terminate()));
+  }
+  report(true);
+  finish(groupImplicitCandidates(found,snapshot.selection));
+}
 
 async function run() {
-  const {snapshot,options,bindings,mode='explicit'}=workerData as {
-    snapshot:DocumentSnapshot; options:OptimizerOptions; bindings:FontBinding[]; mode?:SearchMode;
+  const {snapshot,options,bindings,mode='explicit',partition}=workerData as {
+    snapshot:DocumentSnapshot; options:OptimizerOptions; bindings:FontBinding[]; mode?:SearchMode; partition?:Partition;
   };
   const started=Date.now();
   const progress=(stage:string)=>parentPort!.postMessage({type:'progress',stage});
+  const threads=Math.min(3,availableParallelism()-1);
+  if(mode==='implicit'&&!partition&&snapshot.text.length>=250&&threads>1){
+    progress('Preparing parallel searches…');
+    return parallelImplicit(snapshot,threads,started);
+  }
   const profile:MetricProfile=workerData.profile??METRIC_PROFILE;
   type Divisions=Map<number,'approved'|'pattern'>;
   const divisionCache=new Map<string,Divisions>();
+  const hyphenators=new Map<string,(word:string)=>string>();
   const words=hyphenationWords(snapshot.text);
   async function loadDivisions(settings:OptimizerOptions):Promise<Divisions>{
     if(!settings.hyphenate)return new Map();
@@ -27,8 +107,16 @@ async function run() {
     const key=[language,settings.minPrefix,settings.minSuffix].join('/');
     const cached=divisionCache.get(key);
     if(cached)return cached;
-    const hyphenopoly = await import('hyphenopoly');
-    const hyphenate = await hyphenopoly.default.config({ require: [language], hyphen: '|', leftmin: settings.minPrefix, rightmin: settings.minSuffix, loader: (file: string, directory: URL) => readFile(new URL(file, directory)) }).get(language);
+    let hyphenate=hyphenators.get(language);
+    if(!hyphenate){
+      const hyphenopoly=await import('hyphenopoly');
+      // Hyphenopoly keeps the first limits used for each language. Apply each pass's limits below.
+      const load:Promise<(word:string)=>string>|undefined=hyphenopoly.default.config({require:[language],hyphen:'|',leftmin:2,rightmin:2,
+        loader:(file:string,directory:URL)=>readFile(new URL(file,directory))}).get(language);
+      if(!load)throw new Error(`Could not load hyphenation patterns for ${language}.`);
+      hyphenate=await load;
+      hyphenators.set(language,hyphenate);
+    }
     const divisions:Divisions=new Map();
     for (const {word,boundaries} of words) {
       if (settings.forbidden.includes(word)) continue;
@@ -51,25 +139,16 @@ async function run() {
   const engine = await makeMeasure(snapshot, bindings);
   try {
     const sample=previewLimiter(LIVE_UPDATES_PER_SECOND);
-    const mayPreview=previewLimiter(LIVE_UPDATES_PER_SECOND);
+    const {offer,showNext}=livePreview(snapshot.selection,Boolean(partition));
     let comparisons=0,layouts=0;
     const report=(label:string)=>{
       let priorChecks=0,priorLayouts=0;
       return(p:import('../core/search').SearchProgress)=>{
         comparisons+=p.comparisons-priorChecks;layouts+=p.layouts-priorLayouts;priorChecks=p.comparisons;priorLayouts=p.layouts;
         const stats={...p,phase:label,comparisons,layouts,elapsedMs:Date.now()-started};
-        parentPort!.postMessage({type:'progress',stats,stage:`${label} · line ${Math.max(1,p.line)} · ${p.visited}/${p.total} characters · ${comparisons.toLocaleString('en-US')} checks · ${(stats.elapsedMs/1000).toFixed(1)}s`});
+        sendProgress(stats);
+        showNext();
       };
-    };
-    let bestShown=Infinity;
-    const show=(candidate:Candidate)=>parentPort!.postMessage({type:'preview',candidate});
-    const preview=(candidate:Candidate)=>{
-      if(candidate.score>=bestShown||bestShown!==Infinity&&!mayPreview())return;
-      bestShown=candidate.score;
-      show(candidate);
-    };
-    const explore=(candidate:Candidate)=>{
-      if(bestShown===Infinity&&mayPreview())show(candidate);
     };
     const gapCache=new Map<string,ReturnType<typeof measureWordGaps>>();
     const rank=(candidates:Candidate[],limit=24,searchPass?:number)=>candidates.slice(0,limit).map(candidate=>{
@@ -82,10 +161,12 @@ async function run() {
       });
       const effective=mode==='implicit'?{...candidate,searchMode:mode,searchPass}:{...candidate,options};
       return reportCandidate(snapshot,{...effective,lines},profile);
-    }).sort((a,b)=>a.score-b.score||a.changes-b.changes);
+    }).sort(byScore);
+    const observe=(label:string,searchPass?:number,beamWidth?:number)=>({sample,beamWidth,progress:report(label),
+      leaders:(candidates:Candidate[])=>offer(rank(candidates,5,searchPass))});
     function merge(candidates:Candidate[]){
       const unique=new Map<string,Candidate>();
-      for(const candidate of candidates.sort((a,b)=>a.score-b.score||a.changes-b.changes)){
+      for(const candidate of candidates.sort(byScore)){
         const key=layoutKey(candidate,snapshot.selection);
         if(!unique.has(key))unique.set(key,candidate);
       }
@@ -94,21 +175,24 @@ async function run() {
     if(mode==='implicit'){
       const found:Candidate[]=[];
       for(const [index,settings] of plans.entries()){
-        const label='Exploring settings '+(index+1)+'/'+plans.length;
-        const search=prepareSearch(snapshot,settings,engine.measure,await loadDivisions(settings));
-        const candidates=rank(search(undefined,undefined,{sample,progress:report(label),beamWidth:4}),5,index);
-        if(candidates.length)preview(candidates[0]);
+        if(partition&&index%partition.count!==partition.index)continue;
+        const hyphenation=!settings.hyphenate?'No hyphenation':settings.maxHyphensPerParagraph!==undefined?'Limited hyphenation':'Uncapped hyphenation';
+        const label='Exploring settings '+(index+1)+'/'+plans.length+' · '+hyphenation;
+        const search=prepareSearch(snapshot,settings,engine.measure,await loadDivisions(settings),profile);
+        const candidates=rank(search(undefined,undefined,observe(label,index,10)),18,index);
+        offer(candidates);
         found.push(...candidates);
       }
-      const candidates=groupImplicitCandidates(found,snapshot.selection);
-      parentPort!.postMessage({candidates:candidates.map((candidate,index)=>({...candidate,id:'candidate-'+index}))});
+      if(partition)parentPort!.postMessage({candidates:found.sort(byScore)});
+      else finish(groupImplicitCandidates(found,snapshot.selection));
       return;
     }
     const enabled=options.tracking.enabled||options.widthScale.enabled;
     const base=enabled?{...options,tracking:{...options.tracking,enabled:false},widthScale:{...options.widthScale,enabled:false}}:options;
     function runSearch(settings:typeof base,label:string){
-      const search=prepareSearch(snapshot,settings,engine.measure,divisions);
-      let candidates=rank(search(undefined,preview,{sample,progress:report(label),explore}));
+      const search=prepareSearch(snapshot,settings,engine.measure,divisions,profile);
+      let candidates=rank(search(undefined,undefined,observe(label)),32);
+      offer(candidates);
       const recoveries:Candidate[]=[];
       for(const candidate of candidates.slice(0,3)){
         const finding=candidate.report?.findings.filter(f=>f.cost>0||['cut','short','rhythm'].includes(f.issue))
@@ -118,12 +202,16 @@ async function run() {
         let first=location,last=location;
         while(first>0&&first>location-3&&candidate.lines[first-1].paragraph===paragraph)first--;
         while(last+1<candidate.lines.length&&last<location+3&&candidate.lines[last+1].paragraph===paragraph)last++;
-        recoveries.push(...rank(search(new Set([candidate.lines[location].end]),undefined,undefined,{baseline:candidate.lines,first,last}),6));
+        const repaired=rank(search(new Set([candidate.lines[location].end]),undefined,observe('Refining line breaks'),{baseline:candidate.lines,first,last}),8);
+        recoveries.push(...repaired);
+        offer(repaired);
       }
       candidates=merge([...candidates,...recoveries]);
       if(candidates.length&&selectDiverseCandidates(candidates,3,snapshot.selection).length<3){
         const avoid=new Set(candidates[0].lines.filter(line=>!line.final).map(line=>line.end));
-        candidates=merge([...candidates,...rank(search(avoid,undefined,{sample,progress:report('Searching alternatives')}),12)]);
+        const alternatives=rank(search(avoid,undefined,observe('Searching alternatives')),16);
+        offer(alternatives);
+        candidates=merge([...candidates,...alternatives]);
       }
       return candidates;
     }
@@ -134,7 +222,7 @@ async function run() {
       const best=fixed[0];
       if(best)candidates=[...candidates.filter(c=>c!==best),{...best,breakOnly:true}].sort((a,b)=>a.score-b.score||a.changes-b.changes);
     }
-    parentPort!.postMessage({candidates:candidates.map((c,index)=>({...c,id:'candidate-'+index}))});
+    finish(candidates);
   }
   finally { engine.dispose(); }
 }

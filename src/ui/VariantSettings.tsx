@@ -11,7 +11,7 @@ function range(min:number,max:number,format:(value:number)=>string){
 }
 
 export function VariantSettings({candidate,snapshot,number}:{candidate:Candidate;snapshot:DocumentSnapshot;number:number}){
-  const {options}=candidate;
+  const {options,refinement}=candidate;
   const lines=candidate.lines.filter(line=>line.begin>=snapshot.selection.begin&&line.begin<snapshot.selection.end);
   const enabled=adjustments.filter(({key})=>options[key].enabled);
   const allowed=enabled.map(({key,label,format})=>{
@@ -25,14 +25,17 @@ export function VariantSettings({candidate,snapshot,number}:{candidate:Candidate
   const hyphenated=lines.filter(line=>line.hyphen).length;
   const hyphenRule=options.hyphenate
     ?LANGUAGE_LABELS[resolveLanguage(snapshot,options.language)]+', '+options.minPrefix+' letters before / '+options.minSuffix+' after'
-      +(options.maxHyphens===null?'':', up to '+options.maxHyphens+' in a row')
+      +(options.maxHyphensPerParagraph===undefined?'':', up to '+options.maxHyphensPerParagraph+' per paragraph')
+      +(options.maxHyphens!==null?', up to '+options.maxHyphens+' in a row':options.maxHyphensPerParagraph===undefined?', no hard limit':'')
     :'Off';
   return <section className="variant-settings" aria-label="Variant settings">
-    <h3>Variant {number} settings</h3>
+    <h3>Variant {number}{refinement?' ++':''} settings</h3>
     <dl>
       <div><dt>Hyphenation enabled</dt><dd>{hyphenRule}</dd></div>
       <div><dt>Typography allowed</dt><dd>{allowed.length?allowed.join(' · ')+' · '+(options.perLine?'per line':'per paragraph'):'Captured typography only'}</dd></div>
       <div><dt>Used in this result</dt><dd>{hyphenated?hyphenated+' hyphenated '+(hyphenated===1?'line':'lines'):'No hyphenated lines'} · {applied.length?applied.join(' · '):'No typography adjustments'}</dd></div>
+      {refinement&&<div><dt title="Estimated distance from the chosen line-end targets">Rhythm error</dt><dd>{refinement.before.toFixed(2)} → {refinement.after.toFixed(2)} pt
+        {refinement.evenFallback?' · Even line endings where closer':''}</dd></div>}
     </dl>
     <details><summary>Search rules</summary>
       <dl>
@@ -44,7 +47,7 @@ export function VariantSettings({candidate,snapshot,number}:{candidate:Candidate
         <div><dt>Preserve line count</dt><dd>{options.preserveLineCount?'Yes':'No'}</dd></div>
         <div><dt>Avoid rivers</dt><dd>{options.avoidRivers?'On':'Off'}</dd></div>
         <div><dt>Clarify paragraph breaks</dt><dd>{options.avoidShortEndings?'On':'Off'}</dd></div>
-        <div><dt>Respect punctuation</dt><dd>{options.preferPunctuation?'On':'Off'}</dd></div>
+        <div><dt>Respect punctuation and word groups</dt><dd>{options.preferPunctuation?'On':'Off'}</dd></div>
       </dl>
     </details>
   </section>;

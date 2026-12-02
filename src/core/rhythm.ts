@@ -20,13 +20,13 @@ export function rhythmResidual(line:LineMeasurement,previous:LineMeasurement|und
   }
   if(!previous||(!options.includeFinal&&previous.final))return;
   const measure=Math.max(line.available,previous.available);
-  const step=reading==='even'?0:(wanted-target(options,index-1,1,reading))*.65;
+  const step=reading==='even'?0:wanted-target(options,index-1,1,reading);
   const edge=(row:LineMeasurement)=>row.x+row.width;
   const delta=(edge(line)-edge(previous))/measure;
-  if(step!==0&&Math.sign(delta)===Math.sign(step)&&Math.abs(delta)>=Math.abs(step)){
-    return {target:line.width,error:0,measure};
-  }
-  const targetWidth=edge(previous)+step*measure-line.x;
+  // A relative step can shift left or right, but its depth still has a useful range.
+  const magnitude=Math.sign(step)*delta;
+  const allowed=Math.max(.65*Math.abs(step),Math.min(1.1*Math.abs(step),magnitude));
+  const targetWidth=edge(previous)+Math.sign(step)*allowed*measure-line.x;
   return {target:targetWidth,error:line.width-targetWidth,measure};
 }
 
@@ -34,13 +34,15 @@ export function advanceRhythm(costs:RhythmCosts,line:LineMeasurement,previous:Li
   if((line.final&&!options.includeFinal)||options.strength===0||options.rhythm==='natural'&&!options.anchorRhythm)return costs;
   const cost=(reading:RhythmReading)=>{
     const residual=rhythmResidual(line,previous,index,options,reading);
-    if(!residual)return 0;
-    const error=Math.abs(residual.error)/residual.measure;
+    const error=residual?Math.abs(residual.error)/residual.measure:0;
     if(options.anchorRhythm){
       return options.strength*(90*error+500*Math.max(0,error-options.tolerance)**2);
     }
-    const tolerance=reading==='even'?Math.min(options.tolerance,.005):options.tolerance;
-    return options.strength*(500*Math.max(0,error-tolerance)**2+(reading==='even'?.12:0));
+    const even=reading==='even';
+    const tolerance=even?Math.min(options.tolerance,.005):options.tolerance;
+    // An even edge can sit near the short-line target. Near-full lines still owe rhythm cost.
+    const projection=even?Math.max(0,line.width/line.available-target(options,index,1,reading)-options.tolerance):0;
+    return options.strength*(500*(Math.max(0,error-tolerance)**2+projection**2)+(even&&residual ? .12 : 0));
   };
   const first=options.rhythm==='alternating'?'short-long':'pattern';
   return [costs[0]+cost(first),costs[1]+(options.rhythm==='alternating'?cost('long-short'):0),costs[2]+(!options.anchorRhythm?cost('even'):0)];

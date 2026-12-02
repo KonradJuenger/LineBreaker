@@ -40,15 +40,16 @@ it('marks a deep inward cut and charges more for it than a fuller line',()=>{
   expect(analyzeLayout([line(),line({begin:11,width:52,final:true})],DEFAULTS,selection).findings)
     .toContainEqual(expect.objectContaining({issue:'ending',line:1}));
 });
-it('prefers coherent punctuation and leaves final-line decisions to context',()=>{
+it('prefers coherent punctuation and rules out a single-word tail independently of paragraph cues',()=>{
   const previous=[line()];
   expect(scoreLine(line({text:'a phrase,'}),previous,DEFAULTS)).toBeLessThan(scoreLine(line({text:'a phrase'}),previous,DEFAULTS));
   expect(scoreLine(line({text:') misplaced'}),previous,DEFAULTS)).toBeGreaterThan(scoreLine(line(),previous,DEFAULTS)+2);
   expect(scoreLine(line({text:'a phrase ('}),previous,DEFAULTS)).toBeGreaterThan(scoreLine(line(),previous,DEFAULTS)+2);
   const tail=line({text:'alone',width:40,final:true});
-  expect(scoreLine(tail,previous,DEFAULTS)).toBe(scoreLine({...tail,text:'two words'},previous,DEFAULTS));
+  expect(scoreLine(tail,previous,DEFAULTS)).toBe(Infinity);
+  expect(scoreLine({...tail,text:'two words'},previous,DEFAULTS)).toBe(0);
   expect(scoreLine(tail,[],DEFAULTS)).toBe(0);
-  expect(scoreLine(tail,previous,{...DEFAULTS,avoidShortEndings:false})).toBe(0);
+  expect(scoreLine(tail,previous,{...DEFAULTS,avoidShortEndings:false})).toBe(Infinity);
   expect(scoreLine(line({text:'a phrase,'}),previous,{...DEFAULTS,preferPunctuation:false})).toBe(scoreLine(line({text:'a phrase'}),previous,{...DEFAULTS,preferPunctuation:false}));
   expect(target({...DEFAULTS,rhythm:'custom',zone:.2,pattern:['short','long','medium']},2,100)).toBe(90);
 });

@@ -18,8 +18,11 @@ function App() {
   const [searchMode,setSearchMode]=useState<SearchMode>(()=>localStorage.getItem('linebreaker.searchMode')==='implicit'?'implicit':'explicit');
   const [options, setOptions] = useState(()=>{try{return validateOptions(JSON.parse(localStorage.getItem('flatterwerk.options')??'null'));}catch{return structuredClone(DEFAULTS);}}); const [snapshot, setSnapshot] = useState<DocumentSnapshot | null>(null);
   const [candidates, setCandidates] = useState<Candidate[]>([]); const [selected, setSelected] = useState(0); const [busy, setBusy] = useState(false);
+  const [refinements,setRefinements]=useState<Record<string,Candidate>>({});
+  const [showRefinement,setShowRefinement]=useState(false);
   const [visibleCount,setVisibleCount]=useState(3);
   const [searching,setSearching]=useState(false);
+  const [live,setLive]=useState<{candidate?:Candidate;paused:boolean}>({paused:false});
   const [stats,setStats]=useState<SearchTelemetry>();
   const [proofSelection,selectProof]=useState<ProofSelection|null>(null);
   const [proofFilters,setProofFilters]=useState<Category[]>(proofCategories);
@@ -39,11 +42,15 @@ function App() {
   const [status, setStatus] = useState(''); const [connected,setConnected]=useState(false);
   const [presets, setPresets] = useState<Record<string, OptimizerOptions>>({}); const [presetName, setPresetName] = useState(''); const [exceptions, setExceptions] = useState(()=>localStorage.getItem('flatterwerk.exceptions')??'');
   const update = <K extends keyof OptimizerOptions>(key: K, value: OptimizerOptions[K]) => { setOptions(o => ({ ...o, [key]: value })); setCandidates([]); };
-  useEffect(() => { window.flatterwerk.state().then(s => { setSnapshot(current=>current??s.snapshot); setConnected(s.connected); }).catch(e => setStatus(String(e))); window.flatterwerk.presets().then(setPresets).catch(e=>setStatus(String(e))); const stopProgress=window.flatterwerk.onProgress(p => {setStatus(p.stats?`${p.stats.phase} · line ${Math.max(1,p.stats.line)} · ${p.stats.visited}/${p.stats.total} characters`:p.stage);if(p.stats)setStats(p.stats);});const stopConnection=window.flatterwerk.onConnection(setConnected);const stopCandidates=window.flatterwerk.onCandidates(next=>{setCandidates(next);setSelected(0);});return()=>{stopProgress();stopConnection();stopCandidates();}; }, []);
+  useEffect(() => { window.flatterwerk.state().then(s => { setSnapshot(current=>current??s.snapshot); setConnected(s.connected); }).catch(e => setStatus(String(e))); window.flatterwerk.presets().then(setPresets).catch(e=>setStatus(String(e))); const stopProgress=window.flatterwerk.onProgress(p => {setStatus(p.stats?`${p.stats.phase} · line ${Math.max(1,p.stats.line)} · ${p.stats.visited}/${p.stats.total} characters`:p.stage);if(p.stats)setStats(p.stats);});const stopConnection=window.flatterwerk.onConnection(setConnected);const stopCandidates=window.flatterwerk.onCandidates(([candidate])=>{
+    setLive(current=>current.paused?current:{candidate,paused:false});
+  });return()=>{stopProgress();stopConnection();stopCandidates();}; }, []);
   useEffect(()=>{localStorage.setItem('flatterwerk.options',JSON.stringify(options));localStorage.setItem('flatterwerk.exceptions',exceptions);},[options,exceptions]);
   async function action(run: () => Promise<unknown>) { setBusy(true); try { await run(); } catch (e) { setStatus((e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'')); } finally { setBusy(false); } }
   const detected=snapshot?detectLanguage(snapshot):undefined;
-  const candidate = candidates[selected]; const width = snapshot?.frame.width ?? 270;
+  const originalVariant=candidates[selected];
+  const refinedVariant=showRefinement&&originalVariant?refinements[originalVariant.id]:undefined;
+  const candidate = searching?live.candidate:refinedVariant??originalVariant; const width = snapshot?.frame.width ?? 270;
   const variantGroups=useMemo(()=>{
     const groups=new Map<string,VariantRow>();
     for(const [index,entry] of candidates.entries()){
@@ -59,31 +66,34 @@ function App() {
   const activeGroup=variantGroups.find(group=>group.indices.includes(selected));
   const visibleSide=candidate&&previewSide==='Variant'?'Variant':'Original';
   const showingResult=visibleSide==='Variant';
+  const livePreview=searching&&showingResult;
+  const displayMode=livePreview?'analysis':previewMode;
   const proof:ProofOptions={categories:proofFilters,severity:proofSeverity,selection:proofSelection,select:showProof};
   const readOriginal=previewMode==='analysis'||(!showingResult&&showLineMetrics)||proofSelection?.side==='Original';
+  const finalOptions=searching?undefined:candidate?.options;
   const originalReport=useMemo(()=>readOriginal&&snapshot?.originalLines?
-    analyzeLayout(snapshot.originalLines,{...(searchMode==='implicit'?implicitReferenceOptions(options):candidate?.options??options),zone:options.zone},snapshot.selection,snapshot):undefined,
-    [snapshot,candidate?.options,options,readOriginal,searchMode]);
+    analyzeLayout(snapshot.originalLines,{...(searchMode==='implicit'?implicitReferenceOptions(options):finalOptions??options),zone:options.zone},snapshot.selection,snapshot):undefined,
+    [snapshot,finalOptions,options,readOriginal,searchMode]);
   const resultReport=useMemo(()=>{
-    if((previewMode!=='analysis'&&!showLineMetrics&&!proofSelection)||!snapshot||candidate?.partial)return undefined;
+    if((displayMode!=='analysis'&&!showLineMetrics&&!proofSelection)||!snapshot||candidate?.partial)return undefined;
     const lines=candidate?.lines??snapshot.originalLines;
     if(!lines)return undefined;
     const evaluation=searchMode==='implicit'?implicitReferenceOptions(options):candidate?.options??options;
     if(candidate?.report&&candidate.options.zone===options.zone)return candidate.report;
     return (!candidate&&originalReport)||analyzeLayout(lines,{...evaluation,zone:options.zone},snapshot.selection,snapshot);
-  },[snapshot,candidate,originalReport,previewMode,showLineMetrics,proofSelection,options,searchMode]);
+  },[snapshot,candidate,originalReport,displayMode,showLineMetrics,proofSelection,options,searchMode]);
   const inspectedReport=proofSelection?.side==='Original'?originalReport:resultReport;
   const inspectedLine=inspectedReport?.lines.find(line=>proofSelection?.ranges.some(range=>range.begin<line.end&&range.end>line.begin));
-  const analysisMode=previewMode==='analysis';
+  const analysisMode=displayMode==='analysis';
   const visibleReport=showingResult?resultReport:originalReport;
-  const visibleLines=showingResult?candidate.lines:snapshot?.originalLines;
+  const visibleLines=showingResult?candidate?.lines:snapshot?.originalLines;
   const visibleCandidate=showingResult?candidate:undefined;
   const hasLineMetrics=Boolean(visibleLines?.length&&!visibleCandidate?.partial);
-  const previewStatus=visibleCandidate?.partial?'exploring':visibleCandidate?.status??(snapshot?.demo?'estimated':'captured');
-  const hasVariants=searchMode==='implicit'?(!searching&&variantGroups.length>0):candidates.some(entry=>!entry.partial);
+  const previewStatus=livePreview?(live.paused?'paused':'live'):visibleCandidate?.status??(snapshot?.demo?'estimated':'captured');
+  const hasVariants=!searching&&(searchMode==='implicit'?variantGroups.length>0:candidates.some(entry=>!entry.partial));
   const verifying=busy&&status==='Verifying in Affinity…';
-  const canVerify=Boolean(snapshot&&!snapshot.demo&&candidate&&!candidate.partial&&candidate.status==='estimated'&&!busy);
-  const canApply=Boolean(snapshot&&!snapshot.demo&&candidate&&!candidate.partial&&candidate.status!=='rejected'&&!busy);
+  const canVerify=Boolean(snapshot&&!snapshot.demo&&candidate&&!candidate.partial&&candidate.status==='estimated'&&!busy&&!searching);
+  const canApply=Boolean(snapshot&&!snapshot.demo&&candidate&&!candidate.partial&&candidate.status!=='rejected'&&!busy&&!searching);
   function changeZone(value:number){
     if(!Number.isFinite(value))return;
     const zone=Math.max(.01,Math.min(.5,Math.round(value*1000)/1000));
@@ -92,17 +102,21 @@ function App() {
     selectProof(null);
   }
   function updateCandidate(checked:Candidate){
-    setCandidates(current=>current.map(entry=>entry.id===checked.id?checked:entry));
+    if(checked.refinement){
+      const {originalId}=checked.refinement;
+      setRefinements(current=>({...current,[originalId]:checked}));
+    }else setCandidates(current=>current.map(entry=>entry.id===checked.id?checked:entry));
   }
   function optimizeParagraph(){
     setPreviewSide('Variant');selectProof(null);
-    setSearching(true);setStats(undefined);setCandidates([]);setSelected(0);setVisibleCount(3);
+    setSearching(true);setLive({paused:false});setStats(undefined);setCandidates([]);setSelected(0);setVisibleCount(3);
+    setRefinements({});setShowRefinement(false);
     void action(async()=>{
       const words=exceptions.split('\n').map(s=>s.trim()).filter(Boolean);
       const next={...options,exceptions:Object.fromEntries(words.filter(s=>!s.startsWith('!')).map(s=>[s.replaceAll('|',''),s])),forbidden:words.filter(s=>s.startsWith('!')).map(s=>s.slice(1))};
       if(searchMode==='explicit')setOptions(next);
       try{setCandidates(await window.flatterwerk.optimize(searchMode==='implicit'?implicitReferenceOptions(options):next,searchMode));}catch(error){setCandidates([]);throw error;}
-    }).finally(()=>setSearching(false));
+    }).finally(()=>{setSearching(false);selectProof(null);});
   }
   function applyCandidate(candidate:Candidate){
     void action(async()=>{
@@ -116,21 +130,34 @@ function App() {
     showProof({side,id:'line-'+line.begin,ranges:[{begin:line.begin,end:line.end}]});
   }
   function showProof(selection:ProofSelection|null){
+    if(searching&&selection?.side==='Variant')setLive(current=>({...current,paused:true}));
     if(selection){setPreviewSide(selection.side);setSidebarOpen(true);}
     selectProof(selection);
   }
-  function chooseVariant(index:number){
+  function chooseVariant(index:number,refined?:Candidate){
     setSelected(index);
+    setShowRefinement(Boolean(refined));
     setPreviewSide('Variant');
     selectProof(null);
-    const choice=candidates[index];
+    const choice=refined??candidates[index];
     setStatus(choice.status==='rejected'?choice.reason??'Affinity could not reproduce this variant.':'');
+  }
+  function refineVariant(index:number){
+    const original=candidates[index];
+    const cached=refinements[original.id];
+    if(cached){chooseVariant(index,cached);return;}
+    void action(async()=>{
+      const refined=await window.flatterwerk.refine(original.id);
+      if(refined)updateCandidate(refined);
+      chooseVariant(index,refined??undefined);
+      setStatus(refined?'Tracking refinement ready':'No closer rhythm fit within the tracking limit.');
+    });
   }
   function renderPreview() {
     if(!snapshot)return <div className="empty" aria-label="No paragraph selected" />;
-    const pdf=showingResult?candidate.pdf:snapshot.baselinePdf;
+    const pdf=showingResult?candidate?.pdf:snapshot.baselinePdf;
     const source:LineRailOptions['source']=showingResult?'Result':'Original';
-    const preview={snapshot,lines:visibleLines,options:{...(visibleCandidate?.options??candidate?.options??options),zone:options.zone},showBlocks:previewMode==='block',
+    const preview={snapshot,lines:visibleLines,options:{...(visibleCandidate?.options??candidate?.options??options),zone:options.zone},showBlocks:displayMode==='block',
       showAnalysis:analysisMode&&!visibleCandidate?.partial,onZoneChange:busy?undefined:changeZone,
       proof,side:visibleSide,report:visibleReport,
       rail:hasLineMetrics?{visible:showLineMetrics,source,
@@ -153,6 +180,7 @@ function App() {
         {searching?'Cancel search':'Optimize paragraph'}
       </button>
       <button disabled={!canVerify} title="Check this variant and show its Affinity preview" onClick={()=>{
+        if(!candidate)return;
         setPreviewSide('Variant');selectProof(null);
         void action(async()=>updateCandidate(await window.flatterwerk.verify(candidate.id)));
       }}>Verify in Affinity</button>
@@ -175,8 +203,8 @@ function App() {
     {options.rhythm !== 'natural' && <label>Rhythm strength <strong>{Math.round(options.strength * 100)}%</strong><input aria-label="Rhythm strength" type="range" min="0" max="100" value={options.strength * 100} onChange={e => update('strength', +e.target.value / 100)}/></label>}
     <details><summary>Line breaks</summary>
       <label className="check" title="Penalize word gaps that align across three or more lines"><input type="checkbox" checked={options.avoidRivers} onChange={e => update('avoidRivers', e.target.checked)}/>Avoid space rivers</label>
-      <label className="check" title="Prefer a visibly shorter ending when the next paragraph has no indent or extra spacing"><input type="checkbox" checked={options.avoidShortEndings} onChange={e => update('avoidShortEndings', e.target.checked)}/>Clarify unindented paragraph breaks</label>
-      <label className="check" title="Keep punctuation with its text and favor suitable breaks after punctuation"><input type="checkbox" checked={options.preferPunctuation} onChange={e => update('preferPunctuation', e.target.checked)}/>Respect punctuation</label>
+      <label className="check" title="Use a visibly shorter last line before an unindented paragraph. Before a first-line indent, keep the last line long enough to reach past the indent."><input type="checkbox" checked={options.avoidShortEndings} onChange={e => update('avoidShortEndings', e.target.checked)}/>Clarify paragraph breaks</label>
+      <label className="check" title="Keep punctuation, initials, abbreviations, and number–unit pairs with their text"><input type="checkbox" checked={options.preferPunctuation} onChange={e => update('preferPunctuation', e.target.checked)}/>Respect punctuation and word groups</label>
       {(['explicitBreaks', 'preserveLineCount', 'includeFinal'] as const).map(key => <label className="check" key={key}><input type="checkbox" checked={options[key]} onChange={e => update(key, e.target.checked)}/>{{explicitBreaks:'Allow explicit line breaks',preserveLineCount:'Preserve line count',includeFinal:'Include final line in rhythm'}[key]}</label>)}
       <label className="check" title="Aim at exact column widths. When off, rhythm follows the differences between neighboring lines."><input type="checkbox" checked={options.anchorRhythm} onChange={e=>update('anchorRhythm',e.target.checked)}/>Anchor rhythm to column edges</label>
       <label>Target tolerance, %<input type="number" min="0" max="20" value={options.tolerance * 100} onChange={e => update('tolerance', +e.target.value / 100)}/></label>
@@ -208,10 +236,10 @@ function App() {
               <span>Original</span><span>Result</span>
             </button>
             <div className="preview-modes" role="group" aria-label="Preview mode">
-              <button type="button" aria-pressed={previewMode==='text'} onClick={()=>setPreviewMode('text')}>Text</button>
-              <button type="button" aria-pressed={previewMode==='block'} title="Show words as solid blocks"
+              <button type="button" disabled={livePreview} aria-pressed={displayMode==='text'} onClick={()=>setPreviewMode('text')}>Text</button>
+              <button type="button" disabled={livePreview} aria-pressed={displayMode==='block'} title="Show words as solid blocks"
                 onClick={()=>setPreviewMode(mode=>mode==='block'?'text':'block')}>Block</button>
-              <button type="button" aria-pressed={previewMode==='analysis'} title="Mark typography issues in the preview" onClick={()=>{
+              <button type="button" disabled={livePreview} aria-pressed={analysisMode} title="Mark typography issues in the preview" onClick={()=>{
                 if(previewMode!=='analysis'){setProofFilters(proofCategories);setProofSeverity('all');selectProof(null);}
                 setPreviewMode(mode=>mode==='analysis'?'text':'analysis');
               }}>Analysis</button>
@@ -221,6 +249,10 @@ function App() {
           {snapshot&&<div className="preview-facts">
             {visibleLines&&<small>{visibleLines.length} lines</small>}
             <span className="badge" data-state={previewStatus}>{previewStatus}</span>
+            {livePreview&&<button type="button" className="line-metrics-toggle" onClick={()=>{
+              if(live.paused)selectProof(null);
+              setLive(current=>({...current,paused:!current.paused}));
+            }}>{live.paused?'Resume preview':'Pause preview'}</button>}
             <button className="line-metrics-toggle" type="button" disabled={!hasLineMetrics} aria-pressed={hasLineMetrics&&showLineMetrics}
               onClick={()=>{setShowLineMetrics(visible=>!visible);selectProof(null);}}>Line metrics</button>
           </div>}
@@ -236,17 +268,24 @@ function App() {
         <div className="variant-panel-body">
           {!hasVariants&&<p className="variant-empty-state">{searching?'Searching for layouts…':snapshot?'Optimize the paragraph to see variants.':'Open example text or capture a selection.'}</p>}
           {searchMode==='implicit'?(hasVariants&&
-            <ImplicitVariants rows={variantGroups} candidates={candidates} selected={selected} busy={busy} choose={chooseVariant}/>
+            <ImplicitVariants rows={variantGroups} candidates={candidates} selected={selected} refined={Boolean(refinedVariant)}
+              busy={busy} choose={chooseVariant} refine={refineVariant}/>
           ):<div className="candidate-list" role="group" aria-label="Candidates">
-            {candidates.slice(0,visibleCount).map((c,index)=>!c.partial&&<button key={c.id} disabled={busy} aria-pressed={selected===index} className={selected===index?'selected':''} onClick={()=>chooseVariant(index)}>Variant {index+1}<small>{c.breakOnly?'Breaks only · ':''}{c.options.anchorRhythm?'Edge fit · ':''}{c.status==='verified'?'Verified · ':c.status==='rejected'?'Rejected · ':''}{c.lines.length} lines</small></button>)}
+            {candidates.slice(0,visibleCount).map((c,index)=>!c.partial&&<div className="variant-split" key={c.id}>
+              <button type="button" disabled={busy} aria-pressed={selected===index&&!refinedVariant} onClick={()=>chooseVariant(index)}>
+                Variant {index+1} · {c.score.toFixed(2)}<small>{c.breakOnly?'Breaks only · ':''}{c.options.anchorRhythm?'Edge fit · ':''}{c.status==='verified'?'Verified · ':c.status==='rejected'?'Rejected · ':''}{c.lines.length} lines</small>
+              </button>
+              <button type="button" className="variant-refine" disabled={busy} aria-pressed={selected===index&&Boolean(refinedVariant)}
+                aria-label={'Refine variant '+(index+1)+' with tracking'} title="Fit the rhythm with tracking" onClick={()=>refineVariant(index)}>++</button>
+            </div>)}
             {candidates.length>visibleCount&&<button className="more-variants" disabled={busy} onClick={()=>setVisibleCount(count=>count+3)}>More variants</button>}
           </div>}
         </div>
       </section>
     </div>
-    {searchMode==='implicit'&&snapshot&&candidate&&!candidate.partial&&!searching&&
+    {(searchMode==='implicit'||candidate?.refinement)&&snapshot&&candidate&&!candidate.partial&&!searching&&
       <VariantSettings candidate={candidate} snapshot={snapshot} number={(activeGroup?.indices.indexOf(selected)??selected)+1}/>}
-    {analysisMode&&visibleReport&&<section className="proof-dock" aria-label="Analysis readouts">
+    {analysisMode&&visibleReport&&(!livePreview||live.paused)&&<section className="proof-dock" aria-label="Analysis readouts">
       {originalReport&&resultReport&&candidate&&<div className="proof-deltas" aria-label="Change in findings">
         {proofCategories.map(category=>{
           const change=resultReport.summary[category].count-originalReport.summary[category].count;
@@ -265,7 +304,7 @@ function App() {
       <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" fill="none" stroke="currentColor"/><path d="M10 3v10" stroke="currentColor"/></svg>
     </button>
     <div className="sidebar-content" id="analysis-sidebar" hidden={!sidebarOpen}>
-    {snapshot&&previewMode==='analysis'&&<div className="proof-toolbar" role="group" aria-label="Proof filters">
+    {snapshot&&analysisMode&&<div className="proof-toolbar" role="group" aria-label="Proof filters">
       {proofCategories.map(category=><label key={category} className="proof-filter">
         <input type="checkbox" checked={proofFilters.includes(category)}
           onChange={event=>setProofFilters(current=>event.target.checked?[...current,category]:current.filter(item=>item!==category))}/>

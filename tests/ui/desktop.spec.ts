@@ -21,7 +21,12 @@ test('opens a study, searches real fonts, and exposes mechanical Flatterzone con
     expect(study.paragraphs).toHaveLength(3);
     const originalRail=page.getByRole('region',{name:'Original line metrics'});
     await expect(originalRail.getByRole('button')).toHaveCount(study.originalLines!.length);
-    expect(study.originalLines!.length).toBeGreaterThan(12);
+    await expect(originalRail.locator('.line-metric-count').first()).toHaveText(study.originalLines![0].text.trimEnd().length+' ch');
+    expect(study.originalLines!.length).toBeGreaterThan(20);
+    const body=study.originalLines!.filter(line=>!line.final);
+    const meanLength=body.reduce((sum,line)=>sum+line.text.length,0)/body.length;
+    expect(meanLength).toBeGreaterThanOrEqual(62);
+    expect(meanLength).toBeLessThanOrEqual(68);
     await originalRail.getByRole('button',{name:'Inspect line 1',exact:true}).click();
     await expect(sidebar).toHaveAttribute('aria-expanded','true');
     await expect(page.locator('.details .proof-detail')).toContainText('Original · Line 1');
@@ -32,7 +37,7 @@ test('opens a study, searches real fonts, and exposes mechanical Flatterzone con
     await expect(originalRail).toBeVisible();
     await page.getByLabel('Rhythm', { exact: true }).selectOption('alternating');
     await page.getByLabel('Flatterzone', { exact: true }).fill('20');
-    await expect(page.getByLabel('Flatterzone millimeters')).toHaveValue('19');
+    await expect(page.getByLabel('Flatterzone millimeters')).toHaveValue((study.frame.width*.2*25.4/72).toFixed(1));
     await expect(page.getByRole('button',{name:'Optimize paragraph',exact:true})).toHaveCSS('background-color','rgb(196, 22, 42)');
     await page.evaluate(()=>{(window as any).intermediates=[];(window as any).searchStages=[];window.flatterwerk.onCandidates(c=>{(window as any).intermediates.push(c);});window.flatterwerk.onProgress(p=>{(window as any).searchStages.push(p.stage);});});
     await page.getByRole('button', { name: 'Optimize paragraph' }).click();
@@ -68,7 +73,7 @@ test('opens a study, searches real fonts, and exposes mechanical Flatterzone con
       await expect(previewMode.getByRole('button')).toHaveText(['Text','Block','Analysis']);
       await expect(page.locator('header').getByRole('group',{name:'Preview mode'})).toHaveCount(0);
       const [sourceBounds,modeBounds]=await Promise.all([sourceToggle.boundingBox(),previewMode.boundingBox()]);
-      expect(modeBounds!.x-(sourceBounds!.x+sourceBounds!.width)).toBeGreaterThanOrEqual(10);
+      expect(modeBounds!.x-(sourceBounds!.x+sourceBounds!.width)).toBeCloseTo(10,1);
       expect(sourceBounds!.y).toBeCloseTo(modeBounds!.y);
       const header=page.getByRole('banner');
       const sourceActions=header.getByRole('group',{name:'Source actions'});
@@ -141,6 +146,7 @@ test('opens a study, searches real fonts, and exposes mechanical Flatterzone con
     const baselineGeometry=await specimenGeometry();
     const rail=page.getByRole('region',{name:'Result line metrics'});
     await expect(rail).toBeVisible();
+    await expect(rail.locator('.line-metric-count').first()).toHaveText(resultLines[0].trimEnd().length+' ch');
     const [metricBounds,wordBounds]=await Promise.all([
       rail.getByRole('button',{name:'Inspect line 1',exact:true}).boundingBox(),
       previewPanel.locator('[data-word]').first().boundingBox(),
@@ -212,8 +218,8 @@ test('opens a study, searches real fonts, and exposes mechanical Flatterzone con
     await expect(page.getByRole('table',{name:'Paragraph measurements'}).first()).toBeVisible();
     await page.screenshot({path:testInfo.outputPath('analysis.png'),fullPage:true});
     await page.getByText('Line breaks',{exact:true}).click();
-    await expect(page.getByRole('checkbox',{name:'Clarify unindented paragraph breaks'})).toBeChecked();
-    await expect(page.getByRole('checkbox',{name:'Respect punctuation'})).toBeChecked();
+    await expect(page.getByRole('checkbox',{name:'Clarify paragraph breaks'})).toBeChecked();
+    await expect(page.getByRole('checkbox',{name:'Respect punctuation and word groups'})).toBeChecked();
     await page.getByRole('checkbox',{name:'Avoid space rivers'}).uncheck();
     await page.reload();
     await expect(sidebar).toHaveAttribute('aria-expanded','false');
@@ -252,8 +258,26 @@ test('opens a study, searches real fonts, and exposes mechanical Flatterzone con
     await expect(page.getByText('Line breaks',{exact:true})).toHaveCount(0);
     await expect(page.getByLabel('Rhythm',{exact:true})).toHaveValue('alternating');
     await expect(page.getByLabel('Flatterzone',{exact:true})).toHaveValue('20');
+    await page.evaluate(()=>{(window as any).liveFrames=[];window.flatterwerk.onCandidates(([candidate])=>{
+      (window as any).liveFrames.push({id:candidate.id,complete:candidate.lines.at(-1)?.next,analyzed:Boolean(candidate.report)});
+    });});
     await page.getByRole('button',{name:'Optimize paragraph',exact:true}).click();
+    const pausePreview=page.getByRole('button',{name:'Pause preview',exact:true});
+    await expect(pausePreview).toBeVisible();
+    await expect(analysis).toHaveAttribute('aria-pressed','true');
+    await expect(page.locator('.analysis-marks')).toBeAttached();
+    await pausePreview.click();
+    const frozen=await specimenGeometry();
+    const beforePause=await page.evaluate(()=>(window as any).liveFrames.length as number);
+    await expect.poll(()=>page.evaluate(()=>(window as any).liveFrames.length as number)).toBeGreaterThan(beforePause);
+    expect(await specimenGeometry()).toEqual(frozen);
+    await previewPanel.screenshot({path:testInfo.outputPath('live-analysis.png')});
+    await page.getByRole('button',{name:'Resume preview',exact:true}).click();
     await expect(page.getByRole('status')).toContainText('estimated candidates',{timeout:60000});
+    await expect(text).toHaveAttribute('aria-pressed','true');
+    const frames=await page.evaluate(()=>(window as any).liveFrames as {id:string;complete:number;analyzed:boolean}[]);
+    expect(new Set(frames.map(frame=>frame.id)).size).toBeGreaterThan(1);
+    expect(frames.every(frame=>frame.complete===sourceLength&&frame.analyzed)).toBe(true);
     const variants=page.getByRole('table',{name:'Variants by allowed changes'});
     const description=page.getByRole('region',{name:'Variant settings'});
     await expect(description).toContainText('Typography allowed');
@@ -266,7 +290,8 @@ test('opens a study, searches real fonts, and exposes mechanical Flatterzone con
     await expect(variants.getByRole('columnheader')).toHaveCount(4);
     for(const group of await groups.all()){
       await expect(group.getByRole('cell')).toHaveCount(4);
-      for(const button of await group.getByRole('button').all())await expect(button).toHaveText(/^\d+\.\d{2}$/);
+      for(const button of await group.getByRole('button',{name:/, cost /}).all())await expect(button).toHaveText(/^\d+\.\d{2}$/);
+      expect(await group.locator('.variant-refine').count()).toBe(await group.locator('.variant-score').count());
       const costs=(await group.locator('.variant-score').allTextContents()).map(Number);
       expect(costs).toEqual([...costs].sort((a,b)=>a-b));
     }
@@ -275,14 +300,24 @@ test('opens a study, searches real fonts, and exposes mechanical Flatterzone con
     await expect(sourceToggle).toHaveAttribute('aria-pressed','true');
     await expect(description).toContainText('Captured typography only');
     await expect(description.locator('dd').first()).toHaveText('Off');
+    const beforeRefinement=await paper.locator('.line').allTextContents();
+    const refine=groups.first().getByRole('button',{name:/Refine Line breaks only, variant 1 with tracking/});
+    await refine.click();
+    await expect(refine).toHaveAttribute('aria-pressed','true');
+    await expect(description).toContainText('Variant 1 ++ settings');
+    await expect(description).toContainText('Rhythm error');
+    expect(await paper.locator('.line').allTextContents()).toEqual(beforeRefinement);
+    await groups.first().getByRole('button',{name:/variant 1, cost/i}).click();
+    await expect(refine).toHaveAttribute('aria-pressed','false');
+    await expect(description).toContainText('Captured typography only');
     await groups.last().getByRole('button',{name:/variant 4, cost/i}).click();
     await expect(description).toContainText('Glyph width');
     await expect(description).toContainText('Variant 4 settings');
     await description.getByText('Search rules',{exact:true}).click();
-    await expect(description.getByText('Respect punctuation',{exact:true})).toBeVisible();
+    await expect(description.getByText('Respect punctuation and word groups',{exact:true})).toBeVisible();
     await page.setViewportSize({width:1440,height:1000});
-    const sizes=await variants.getByRole('button').evaluateAll(buttons=>buttons.map(button=>button.getBoundingClientRect()));
-    expect(sizes.every(({height})=>height===27)).toBe(true);
+    const sizes=await variants.getByRole('button',{name:/, cost /}).evaluateAll(buttons=>buttons.map(button=>button.getBoundingClientRect()));
+    for(const {height} of sizes)expect(height).toBeCloseTo(27,1);
     const widths=sizes.map(({width})=>width);
     expect(Math.max(...widths)-Math.min(...widths)).toBeLessThan(.1);
     await page.locator('.workspace').evaluate(element=>{element.scrollTop=0;});
@@ -292,6 +327,11 @@ test('opens a study, searches real fonts, and exposes mechanical Flatterzone con
     expect(gridBounds!.x+gridBounds!.width).toBeLessThan(previewBounds!.x);
     await variantPanel.screenshot({path:testInfo.outputPath('implicit-grid.png')});
     await page.screenshot({path:testInfo.outputPath('implicit.png'),fullPage:true});
+    await page.getByRole('button',{name:'Optimize paragraph',exact:true}).click();
+    await expect(pausePreview).toBeVisible();
+    await page.getByRole('button',{name:'Cancel search',exact:true}).click();
+    await expect(pausePreview).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Optimize paragraph',exact:true})).toBeEnabled();
     await mode.getByRole('button',{name:'Explicit',exact:true}).click();
     await expect(description).toHaveCount(0);
     await page.getByText('Line breaks',{exact:true}).click();

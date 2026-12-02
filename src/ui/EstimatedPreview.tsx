@@ -68,6 +68,6 @@ export function EstimatedPreview({snapshot,lines,options,showBlocks,showAnalysis
     </div>
     <LinkedFrames snapshot={snapshot}/>
     {snapshot.frames?snapshot.frames.map(frame=><Flatterzone key={frame.nodeId} paper={ref} zone={options.zone} onChange={onZoneChange} bounds={{top:frame.top*previewScale,width:frame.width*previewScale,height:frame.height*previewScale}}/>):<Flatterzone paper={ref} zone={options.zone} onChange={onZoneChange}/>}
-    {rail&&lines&&geometry.length===lines.length&&<LineMetricsRail lines={geometry} report={report} rail={rail}/>}
+    {rail&&lines&&geometry.length===lines.length&&<LineMetricsRail lines={geometry} text={snapshot.text} report={report} rail={rail}/>}
   </div>;
 }
