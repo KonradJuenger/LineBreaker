@@ -32,8 +32,20 @@ function flatterwerkOperation(input) {
     if (!frame) throw new Error('The captured frame was removed. Capture again.');
     return { doc, frame };
   }
-  function getSnapshot(doc, frame) {
-    if (!frame.isFrameTextNode || frame.textFrameInterface.isMultiFrameTextFlow) throw new Error('Select one unlinked rectangular text frame.');
+  function getSnapshot(doc, frame, chainMember=false) {
+    if (!frame.isFrameTextNode) throw new Error('Select one rectangular text frame.');
+    const chain=frame.textFrameInterface.isMultiFrameTextFlow ? frame.textFrameInterface.textFlowNodes.slice().sort((a,b)=>a.textFrameInterface.textFlowIndex-b.textFrameInterface.textFlowIndex) : [frame];
+    if(chain.length>1&&!chainMember){
+      const members=chain.map(node=>getSnapshot(doc,node,true));
+      // Preview coordinates follow story order, independently of page positions.
+      const first=members[0],scale=72/doc.dpi;
+      let top=0;
+      first.frames=members.map((m,i)=>{const entry={nodeId:m.target.nodeId,top:round(top),width:m.frame.width,height:m.frame.height,begin:first.positions.indexOf(chain[i].textFrameInterface.textBegin)};top+=m.frame.height+24;return entry;});
+      first.frame={width:Math.max(...first.frames.map(f=>f.width)),height:round(top-24)};
+      first.rawBox={x:0,y:0,width:first.frame.width/scale,height:first.frame.height/scale};
+      first.fingerprint=JSON.stringify(members.map(m=>[m.target.nodeId,m.fingerprint]));
+      return first;
+    }
     if (frame.textFrameInterface.hasScaledText) throw new Error('Scaled text frames are not supported yet.');
     const xf = frame.baseToSpreadTransform.decompose();
     // Resizing a frame changes its base transform without scaling its text.
@@ -94,10 +106,30 @@ function flatterwerkOperation(input) {
     if (getSnapshot(doc,frame).fingerprint!==snapshot.fingerprint) throw new Error('The document changed. Capture again before optimizing or applying.');
   }
   function exportPdf(doc,frame,path) {
+    if(frame.textFrameInterface.isMultiFrameTextFlow){
+      let top=0;const parts=[];
+      const chain=frame.textFrameInterface.textFlowNodes.slice().sort((a,b)=>a.textFrameInterface.textFlowIndex-b.textFrameInterface.textFlowIndex);
+      for(let i=0;i<chain.length;i++){
+        const node=chain[i],box=node.getSpreadBaseBox(),scale=72/doc.dpi;
+        const pdf=path.replace(/\.pdf$/i,'-'+i+'.pdf');
+        exportSinglePdf(doc,node,pdf);
+        parts.push({pdf,top:round(top),width:round(box.width*scale),height:round(box.height*scale)});
+        top+=box.height*scale+24;
+      }
+      input.exportParts=parts;return path;
+    }
+    exportSinglePdf(doc,frame,path);return path;
+  }
+  function exportSinglePdf(doc,frame,path) {
+    const selection=Selection.create(doc,frame);
     const presets=FileExportOptions.allPresetNames;
     const preset=presets.find(p=>p==='PDF (for export)') || presets.find(p=>/PDF/i.test(p)&&/export|print/i.test(p)) || presets.find(p=>/PDF/i.test(p));
     if(!preset)throw new Error('No PDF export preset is available.');
-    const records=doc.export(path,FileExportOptions.createWithPresetName(preset),FileExportArea.createForSelection(Selection.create(doc,frame)));
+    const originalSelection=doc.selection;
+    let records;
+    // The exporter uses the active selection. Preview commands keep this out of undo history.
+    try{doc.executeCommand(DocumentCommand.createSetSelection(selection),true);records=doc.export(path,FileExportOptions.createWithPresetName(preset),FileExportArea.createForSelection(selection));}
+    finally{doc.executeCommand(DocumentCommand.createSetSelection(originalSelection),true);}
     for(const r of records.all)if(!r.isSuccess)throw new Error(r.errorMessage||'PDF export failed.');
     return path;
   }
@@ -145,13 +177,20 @@ function flatterwerkOperation(input) {
     try {
       const sb=StoryBuilder.create().setToFrameTextDefaultStyle(doc.dpi,doc.format);
       sb.addText(snapshot.text);
-      temp.addNode(FrameTextNodeDefinition.createFromStoryBuilder(new Rectangle(0,0,snapshot.rawBox.width,snapshot.rawBox.height),sb));
+      temp.addNode(FrameTextNodeDefinition.createFromStoryBuilder(new Rectangle(0,0,snapshot.frames ? snapshot.frames[0].width/(72/doc.dpi) : snapshot.rawBox.width,(snapshot.frames ? snapshot.frames[0].height/(72/doc.dpi) : snapshot.rawBox.height)),sb));
       const target=temp.selection.nodes.toArray().find(n=>n.isFrameTextNode) || walk(temp.rootNode,n=>n.isFrameTextNode);
+      let previous=target;
+      for(const member of (snapshot.frames||[]).slice(1)){
+        const empty=StoryBuilder.create().setToFrameTextDefaultStyle(doc.dpi,doc.format);
+        temp.addNode(FrameTextNodeDefinition.createFromStoryBuilder(new Rectangle(0,member.top/(72/doc.dpi),member.width/(72/doc.dpi),member.height/(72/doc.dpi)),empty));
+        const next=temp.selection.nodes.toArray().find(n=>n.isFrameTextNode);
+        temp.executeCommand(DocumentCommand.createLinkTextFrame(previous,next));previous=next;
+      }
       for(const run of frame.story.getGlyphAttRunsFrom(0)) temp.formatText(StoryDelta.createFromGlyphAtts(run.glyphAtts),select(temp,target,run.begin,run.end));
       for(const run of frame.story.getParagraphAttRunsFrom(0)) temp.formatText(StoryDelta.createFromParagraphAtts(run.paragraphAtts),select(temp,target,run.begin,run.end));
       if(candidate)patch(temp,target,snapshot,candidate);
       exportPdf(temp,target,path);
-      return {pdf:path};
+      return {pdf:path,parts:input.exportParts};
     } finally { temp.close(); }
   }
   if(input.kind==='environment') return {desktop:Application.userDesktopPath,version:'3.3',presets:FileExportOptions.allPresetNames};
@@ -162,6 +201,7 @@ function flatterwerkOperation(input) {
     const snapshot=getSnapshot(doc,frame);
     if(input.paragraphRange){const first=snapshot.paragraphs[input.paragraphRange.first],last=snapshot.paragraphs[input.paragraphRange.last];if(!first||!last)throw new Error('Paragraphs changed. Capture again.');snapshot.selection={begin:first.begin,end:last.end};}
     snapshot.baselinePdf=exportPdf(doc,frame,input.path);
+    snapshot.pdfParts=input.exportParts;
     return snapshot;
   }
   const {doc,frame}=findSource(input.snapshot.target);
@@ -200,7 +240,7 @@ function flatterwerkOperation(input) {
     const spread=frame.textFrameInterface.spreadNode;
     if(!spread.isSameNode(doc.currentSpread))doc.executeCommand(DocumentCommand.createSetCurrentSpread(spread));
     const history=doc.history.position;
-    try {const reflowBreaks=patch(doc,frame,input.snapshot,input.candidate);exportPdf(doc,frame,input.path);return {pdf:input.path,historyBefore:history,historyAfter:doc.history.position,documentId:doc.sessionUuid,reflowBreaks,text:getSnapshot(doc,frame).text};}
+    try {const reflowBreaks=patch(doc,frame,input.snapshot,input.candidate);exportPdf(doc,frame,input.path);return {pdf:input.path,parts:input.exportParts,historyBefore:history,historyAfter:doc.history.position,documentId:doc.sessionUuid,reflowBreaks,text:getSnapshot(doc,frame).text};}
     catch(error){if(doc.history.position===history+1)doc.history.undo();throw error;}
   }
   if(input.kind==='rollback') {

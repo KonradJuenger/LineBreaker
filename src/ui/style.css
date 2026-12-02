@@ -318,3 +318,9 @@ td:first-child, th:first-child { text-align: left; }
   .variant-panel { max-height: none; }
 }
 .river-count { display: flex; justify-content: space-between; margin: -4px 0 12px; color: var(--muted); }
+
+.linked-frames { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+.linked-frame-outline { z-index: 1; position: absolute; left: 0; right: 0; outline: 1px solid #999; }
+.linked-frame-gap { position: absolute; left: -16px; right: -16px; background: #f7f7f7; }
+
+.linked-frame-side { position: absolute; right: -16px; background: #f7f7f7; }

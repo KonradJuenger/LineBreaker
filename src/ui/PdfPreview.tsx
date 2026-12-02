@@ -1,3 +1,4 @@
+import {LinkedFrames} from './LinkedFrames';
 import { useEffect, useRef, useState } from 'react';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import {analyzeLayout,type LayoutReport} from '../core/layout-analysis';
@@ -94,7 +95,8 @@ export function PdfPreview({file,snapshot,lines,options,showBlocks,showAnalysis,
       <canvas ref={ref} aria-label="Affinity-rendered text preview" role="img" style={{visibility:showBlocks?'hidden':undefined}}/>
       <canvas ref={blocks} className="word-blocks" role="img" aria-label="Affinity word blocks" hidden={!showBlocks}/>
       {ready&&analysis&&lines&&<AnalysisMarks analysis={analysis} lines={lines} baselineOffset={ready.baseline} xOffset={ready.xOffset} side={side} proof={proof}/>}
-      <Flatterzone paper={paper} zone={options.zone} onChange={onZoneChange}/>
+      <LinkedFrames snapshot={snapshot}/>
+      {snapshot.frames?snapshot.frames.map(frame=><Flatterzone key={frame.nodeId} paper={paper} zone={options.zone} onChange={onZoneChange} bounds={{top:frame.top*previewScale,width:frame.width*previewScale,height:frame.height*previewScale}}/>):<Flatterzone paper={paper} zone={options.zone} onChange={onZoneChange}/>}
       {rail&&lines&&geometry?.file===file&&<LineMetricsRail lines={lines} report={report} rail={rail} baseline={geometry.baseline}/>}
       {error&&<p role="alert">{error}</p>}
   </div>;

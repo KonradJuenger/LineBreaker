@@ -117,7 +117,7 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
   const expectedLines=o.preserveLineCount?snapshot.originalLines?.length:undefined;
   const active=(line:LineMeasurement)=>line.begin>=snapshot.selection.begin&&line.begin<snapshot.selection.end;
   const original=new Map(snapshot.originalLines?.map(line=>[line.begin,line]));
-  const measureCache=new Map<number,MoveSet>();
+  const measureCache=new Map<string,MoveSet>();
   const divisionsByEnd=new Map<number,boolean|'approved'|'pattern'|'discretionary'>(divisions);
   const breaks=new Set<number>([snapshot.text.length]);
   // Native/PDF ranges end at the last visible character. `next` consumes spaces and breaks.
@@ -158,14 +158,15 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
     return {end,next,hyphen,breakKind};
   });
   const positions=[...new Set([start,...boundaries.map(b=>b.next),...[...original.values()].map(l=>l.next),...[...blanks.values()].map(blank=>blank.next)])].sort((a,b)=>a-b);
-  function getMoves(begin:number,onMeasure:()=>void):MoveSet{
-    const cached=measureCache.get(begin);
+  function getMoves(begin:number,onMeasure:()=>void,frameWidth=snapshot.frame.width):MoveSet{
+    const cacheKey=begin+'/'+frameWidth;
+    const cached=measureCache.get(cacheKey);
     if(cached)return cached;
     const paragraph=snapshot.paragraphs.findIndex(p=>begin>=p.begin&&begin<p.end);
     const p=snapshot.paragraphs[paragraph];
     const locked=begin<snapshot.selection.begin||begin>=snapshot.selection.end;
     const group:MoveSet={moves:[],byStyle:[],paragraph,locked};
-    measureCache.set(begin,group);
+    measureCache.set(cacheKey,group);
     if(!p)return group;
     if(locked){
       const line=original.get(begin);
@@ -174,7 +175,7 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
     }
     const first=begin===p.begin;
     const x=p.left+(first?p.first:0);
-    const available=snapshot.frame.width-x-p.right;
+    const available=frameWidth-x-p.right;
     if(available<=0)return group;
     const forced=snapshot.text.slice(begin,p.end).search(/[\n\u2028]/);
     const boundary=forced<0?p.end:begin+forced;
@@ -224,7 +225,8 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
     for(const path of paths){
       const last=path.lines.at(-1);
       const staysInParagraph=last&&last.next<snapshot.paragraphs[last.paragraph].end;
-      const groupKey=`${expectedLines===undefined?'':path.lines.length}/${!o.perLine&&staysInParagraph?path.style:''}`;
+      const frameGroup=snapshot.frames?.findIndex(f=>path.y<f.top+f.height)??0;
+      const groupKey=`${frameGroup}/${expectedLines===undefined?'':path.lines.length}/${!o.perLine&&staysInParagraph?path.style:''}`;
       const identity=o.perLine&&last?path.key+'/'+path.style:path.key;
       let group=groups.get(groupKey);
       if(!group){group={best:[],lowest:path,seen:new Set()};groups.set(groupKey,group);}
@@ -283,39 +285,55 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
         if(!paths)continue;
         pending.delete(begin);
         const pinned=fixed?.get(begin);
-        const {moves,paragraph,locked,byStyle}=getMoves(begin,()=>{if((++comparisons&127)===0)progress();});
+        const paragraph=snapshot.paragraphs.findIndex(p=>begin>=p.begin&&begin<p.end);
         const p=snapshot.paragraphs[paragraph];
-        if(!p||!moves.length)continue;
+        if(!p)continue;
         const survivors=prune(paths,limit);
         if(observer?.explore&&!complete.size&&survivors[0]?.lines.length)frontier=survivors[0];
         for(const state of survivors){
-          const scoring=state.lines.at(-1)?.paragraph===paragraph?state.context:emptyContext;
-          const sameParagraph=scoring.local.length>0;
-          if(window&&!pinned&&(begin<reflowStart!||begin>=reflowEnd!))continue;
-          const eligible=!locked&&!o.perLine&&sameParagraph?(byStyle[state.style]??[]):moves;
-          for(const {line,style,base,blankHeight} of eligible){
-            if(complete.size&&comparisons>=comparisonBudget)return;
-            comparisons++;
-            if((comparisons&127)===0)progress();
-            if(pinned&&(line.next!==pinned.next||line.end!==pinned.end||line.hyphen!==pinned.hyphen||line.tracking!==pinned.tracking||line.widthScale!==pinned.widthScale))continue;
-            if(window&&!pinned&&line.next>reflowEnd!)continue;
-            if(line.hyphen&&!locked&&o.maxHyphens!==null&&scoring.hyphens>=o.maxHyphens)continue;
-            const count=state.lines.length+1;
-            if(expectedLines!==undefined&&(count>expectedLines||count===expectedLines&&line.next<snapshot.text.length))continue;
-            const y=state.y+(begin===p.begin?p.before:0);
-            if(y+line.height>snapshot.frame.height+0.001)continue;
-            const nextY=y+line.height+(line.next>=p.end?p.after:0)+blankHeight;
-            if(blankHeight&&nextY>snapshot.frame.height+0.001)continue;
-            const rhythm=advanceRhythm(scoring.rhythm,line,scoring.local.at(-1),scoring.count,o);
-            const cost=locked?0:scoreLine(line,state.lines,o,scoring,base,rhythm)+(avoidBreaks?.has(line.end)&&!line.final ? .8 : 0);
-            const next={lines:[...state.lines,{...line,y}],score:state.score+cost,y:nextY,style,key:`${state.key},${line.end}:${line.hyphen?1:0}`,context:advanceScore(scoring,line,rhythm)};
-            visited=Math.max(visited,line.next);depth=Math.max(depth,count);
-            if(line.next>=snapshot.text.length){
-              if(expectedLines===undefined||count===expectedLines)record(next);
-            }else{
-              const bucket=pending.get(line.next)??[];
-              bucket.push(next);
-              pending.set(line.next,bucket.length>=limit*12&&bucket.length%Math.max(32,limit*4)===0?prune(bucket,limit):bucket);
+          const containers=snapshot.frames??[{top:0,height:snapshot.frame.height,width:snapshot.frame.width,begin:0,nodeId:''}];
+          for(const [frameIndex,container] of containers.entries()){
+            if(container.top+container.height<state.y-.001)continue;
+            if(snapshot.frames&&!o.allowFrameReflow){
+              const owner=containers.reduce((owner,f,i)=>f.begin<=begin?i:owner,0);
+              if(frameIndex!==owner)continue;
+            }
+            const {moves,locked,byStyle}=getMoves(begin,()=>{if((++comparisons&127)===0)progress();},container.width);
+            const scoring=state.lines.at(-1)?.paragraph===paragraph?state.context:emptyContext;
+            const sameParagraph=scoring.local.length>0;
+            if(window&&!pinned&&(begin<reflowStart!||begin>=reflowEnd!))continue;
+            const eligible=!locked&&!o.perLine&&sameParagraph?(byStyle[state.style]??[]):moves;
+            for(const {line,style,base,blankHeight} of eligible){
+              if(complete.size&&comparisons>=comparisonBudget)return;
+              comparisons++;
+              if((comparisons&127)===0)progress();
+              if(pinned&&(line.next!==pinned.next||line.end!==pinned.end||line.hyphen!==pinned.hyphen||line.tracking!==pinned.tracking||line.widthScale!==pinned.widthScale))continue;
+              if(window&&!pinned&&line.next>reflowEnd!)continue;
+              if(line.hyphen&&!locked&&o.maxHyphens!==null&&scoring.hyphens>=o.maxHyphens)continue;
+              const count=state.lines.length+1;
+              if(expectedLines!==undefined&&(count>expectedLines||count===expectedLines&&line.next<snapshot.text.length))continue;
+              let y=state.y+(begin===p.begin?p.before:0);
+              if(snapshot.frames){
+                if(!o.allowFrameReflow&&line.next>(containers[frameIndex+1]?.begin??snapshot.text.length))continue;
+                // Native flow advances only when the next line no longer fits.
+                if(containers.slice(0,frameIndex).some(f=>Math.max(y,f.top)+line.height<=f.top+f.height+.001))continue;
+                y=Math.max(y,container.top);
+                if(y+line.height>container.top+container.height+.001)continue;
+              }
+              if(y+line.height>snapshot.frame.height+0.001)continue;
+              const nextY=y+line.height+(line.next>=p.end?p.after:0)+blankHeight;
+              if(blankHeight&&nextY>snapshot.frame.height+0.001)continue;
+              const rhythm=advanceRhythm(scoring.rhythm,line,scoring.local.at(-1),scoring.count,o);
+              const cost=locked?0:scoreLine(line,state.lines,o,scoring,base,rhythm)+(avoidBreaks?.has(line.end)&&!line.final ? .8 : 0);
+              const next={lines:[...state.lines,{...line,y}],score:state.score+cost,y:nextY,style,key:`${state.key},${line.end}:${line.hyphen?1:0}`,context:advanceScore(scoring,line,rhythm)};
+              visited=Math.max(visited,line.next);depth=Math.max(depth,count);
+              if(line.next>=snapshot.text.length){
+                if(expectedLines===undefined||count===expectedLines)record(next);
+              }else{
+                const bucket=pending.get(line.next)??[];
+                bucket.push(next);
+                pending.set(line.next,bucket.length>=limit*12&&bucket.length%Math.max(32,limit*4)===0?prune(bucket,limit):bucket);
+              }
             }
           }
         }

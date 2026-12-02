@@ -10,7 +10,7 @@ export interface OptimizerOptions {
   anchorRhythm: boolean; fitTypography: boolean;
   pattern: ('short' | 'medium' | 'long')[]; includeFinal: boolean;
   tracking: Limits; widthScale: Limits;
-  perLine: boolean; explicitBreaks: boolean; preserveLineCount: boolean;
+  perLine: boolean; explicitBreaks: boolean; preserveLineCount: boolean; allowFrameReflow: boolean;
   language: 'auto' | Language; hyphenate: boolean;
   minPrefix: number; minSuffix: number; maxHyphens: number | null;
   exceptions: Record<string, string>; forbidden: string[];
@@ -29,6 +29,8 @@ export interface DocumentSnapshot {
   // UTF-16 boundaries -> Affinity story positions. Interior surrogate boundaries are -1.
   positions: number[]; glyphs: GlyphStyle[]; paragraphs: ParagraphStyle[];
   selection: { begin: number; end: number }; frame: { width: number; height: number };
+  frames?: {nodeId:string;top:number;width:number;height:number;begin:number}[];
+  pdfParts?: {pdf:string;top:number;width:number;height:number}[];
   dpi: number; baselinePdf?: string; originalLines?: LineMeasurement[];
   warnings: string[]; demo?: boolean;
   languageHints?: {begin:number;end:number;language:string}[];

@@ -38,7 +38,7 @@ export function extractLines(items: PositionedText[], snapshot: DocumentSnapshot
     const left = Math.min(...row.map(i => i.transform[4]));
     const right = Math.max(...row.map(i => i.transform[4] + i.width));
     const visible=snapshot.text.slice(begin,end);
-    return { begin, end, next:cursor, text:visible, width:right-left, available:snapshot.frame.width-p.left-p.right-(begin===p.begin?p.first:0), x:left,y:firstY-row[0].transform[5],height:Math.max(...row.map(i=>i.height)),hyphen,paragraph,final,tracking:0,widthScale:1,
+    return { begin, end, next:cursor, text:visible, width:right-left, available:(snapshot.frames?.filter(f=>firstY-row[0].transform[5]>=f.top-.25).at(-1)?.width??snapshot.frame.width)-p.left-p.right-(begin===p.begin?p.first:0), x:left,y:firstY-row[0].transform[5],height:Math.max(...row.map(i=>i.height)),hyphen,paragraph,final,tracking:0,widthScale:1,
       geometrySource:'native PDF',breakKind:hyphen?discretionary?'discretionary':'native division':forced?'forced':final?'paragraph':/[-‐‑]$/u.test(visible)?'literal hyphen':'space' };
   });
   if (normalized(snapshot.text.slice(cursor))) throw new Error('PDF is missing source text, possibly because of overflow.');
@@ -51,6 +51,11 @@ export function verifyCandidate(candidate: Candidate, actual: LineMeasurement[],
     const a=actual[i], planned=candidate.lines[i];
     if (a.begin!==planned.begin||a.end!==planned.end||a.hyphen!==planned.hyphen) return reject(`Affinity wrapped line ${i+1} differently.`);
     if (Math.abs(a.width-planned.width)>widthTolerance) return reject(`Line ${i+1} differs by more than ${widthTolerance} pt.`);
+    if(snapshot.frames){
+      const owner=snapshot.frames.findIndex(frame=>a.y>=frame.top-.25&&a.y+a.height<=frame.top+frame.height+.25);
+      if(owner<0)return reject('Candidate overflows a linked frame.');
+      if(!candidate.options.allowFrameReflow&&owner!==snapshot.frames.reduce((owner,frame,index)=>frame.begin<=planned.begin?index:owner,0))return reject('Text moved to another linked frame.');
+    }
     if (a.width>a.available+.001||a.y+a.height>snapshot.frame.height+.25) return reject('Candidate overflows its frame.');
   }
   return { ...candidate,status:'verified',lines:actual.map((line,i)=>{

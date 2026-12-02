@@ -2,7 +2,7 @@ import {DEFAULTS} from '../shared/options';
 import type {Candidate, DocumentSnapshot, OptimizerOptions} from '../shared/types';
 import {layoutKey} from './diversity';
 
-type Intent=Pick<OptimizerOptions,'rhythm'|'zone'|'pattern'>;
+type Intent=Pick<OptimizerOptions,'rhythm'|'zone'|'pattern'|'allowFrameReflow'>;
 type Scope=DocumentSnapshot['selection'];
 const typographyAxes=['tracking','widthScale'] as const;
 export const IMPLICIT_VARIANTS_PER_GROUP=4;
@@ -23,7 +23,7 @@ export function implicitGroup(options:OptimizerOptions){
 
 /** Automatic searches share the reader's intent and a common ranking target. */
 export function implicitReferenceOptions(intent:Intent):OptimizerOptions{
-  return {...structuredClone(DEFAULTS),rhythm:intent.rhythm,zone:intent.zone,pattern:[...intent.pattern]};
+  return {...structuredClone(DEFAULTS),rhythm:intent.rhythm,zone:intent.zone,pattern:[...intent.pattern],allowFrameReflow:intent.allowFrameReflow??false};
 }
 
 export function implicitSettings(intent:Intent,hasOriginal:boolean):OptimizerOptions[]{

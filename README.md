@@ -45,7 +45,7 @@ Launching again restores the existing window. Search settings survive reloads an
 ## Use with Affinity
 
 1. Enable Affinity's MCP server in **Settings**, allow the required desktop file access, and restart Affinity.
-2. Select one left-aligned, unlinked rectangular text frame. Selecting text within the frame limits optimization to its containing paragraphs.
+2. Select one left-aligned rectangular text frame (or any frame in a supported linked chain). Selecting text within the frame limits optimization to its containing paragraphs.
 3. Click **Capture selection** in Line Breaker. The app reads the text, formatting and frame geometry, then checks that a temporary frame reproduces the original layout.
 4. Choose **Explicit** or **Implicit**, then set the rhythm and Flatterzone. In Explicit, set any additional rules and typography limits. Click **Optimize paragraph**.
 5. Compare the estimated variants. Click **Verify in Affinity** for a native preview of the selected variant, or click **Apply in Affinity** to verify and apply it in one step.
@@ -91,7 +91,7 @@ After Apply, the app checks that the result preserves verified line boundaries, 
 
 ## Current limits
 
-- Supports horizontal Latin text and single-column, rectangular, unrotated, unlinked frames. Ordinary frame resizing is supported; scaled text and transformed groups are not currently supported.
+- Supports horizontal Latin text and single-column, rectangular, unrotated frames. Linked frames can have different widths and appear as separate boxes below one another in flow order. Enable **Allow text to move between linked frames** to let optimization change which text belongs to each box; it is off by default. Ordinary frame resizing is supported; scaled text and transformed groups are not currently supported.
 - Tabs, special text fields and unsupported glyphs are rejected. Insets, columns, object wraps or other settings that cannot be reproduced in a temporary frame are rejected.
 - Dynamic filler text must be expanded to editable text in Affinity before capture; see [Affinity's filler text help](https://www.affinity.studio/help/text-filler-text/).
 - Existing text overflow must be resolved before capture. Exact font matching is required; fonts are not silently substituted.

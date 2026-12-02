@@ -1,9 +1,10 @@
 import {useCallback,useEffect,useRef,useState,type RefObject} from 'react';
 
-export function Flatterzone({paper,zone,onChange}:{
+export function Flatterzone({paper,zone,onChange,bounds}:{
   paper:RefObject<HTMLDivElement|null>;
   zone:number;
   onChange?:(zone:number)=>void;
+  bounds?:{top:number;width:number;height:number};
 }){
   const [visible,setVisible]=useState(true);
   const timer=useRef<number|undefined>(undefined);
@@ -31,7 +32,7 @@ export function Flatterzone({paper,zone,onChange}:{
     show();
   }
   const percent=Number((zone*100).toFixed(1));
-  return <div className="zone-overlay" data-visible={visible}>
+  return <div className="zone-overlay" data-visible={visible} style={bounds?{top:bounds.top,width:bounds.width,height:bounds.height,right:'auto',bottom:'auto'}:undefined}>
     <div className="zone" style={{width:percent+'%'}}>
       <div className="zone-handle" role="slider" tabIndex={onChange?0:-1}
         aria-label="Flatterzone in preview" aria-valuemin={1} aria-valuemax={50} aria-valuenow={percent}
@@ -39,7 +40,7 @@ export function Flatterzone({paper,zone,onChange}:{
         onFocus={event=>{focused.current=event.currentTarget.matches(':focus-visible');show();}} onBlur={()=>{focused.current=false;show();}}
         onPointerDown={event=>{
           if(!onChange||event.button!==0||!event.isPrimary)return;
-          const width=paper.current?.clientWidth;
+          const width=bounds?.width??paper.current?.clientWidth;
           if(!width)return;
           event.preventDefault();
           drag.current={x:event.clientX,zone,width};

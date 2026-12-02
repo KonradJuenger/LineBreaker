@@ -1,3 +1,4 @@
+import {LinkedFrames} from './LinkedFrames';
 import {useLayoutEffect,useMemo,useRef,useState,type CSSProperties} from 'react';
 import {analyzeLayout,type LayoutReport} from '../core/layout-analysis';
 import type {DocumentSnapshot,LineMeasurement,OptimizerOptions} from '../shared/types';
@@ -65,7 +66,8 @@ export function EstimatedPreview({snapshot,lines,options,showBlocks,showAnalysis
       ) : <div className="sample-text">{renderText(runs[0])}</div>}
       {analysis&&lines&&geometry.length===lines.length&&<AnalysisMarks analysis={analysis} lines={geometry} side={side} proof={proof}/>}
     </div>
-    <Flatterzone paper={ref} zone={options.zone} onChange={onZoneChange}/>
+    <LinkedFrames snapshot={snapshot}/>
+    {snapshot.frames?snapshot.frames.map(frame=><Flatterzone key={frame.nodeId} paper={ref} zone={options.zone} onChange={onZoneChange} bounds={{top:frame.top*previewScale,width:frame.width*previewScale,height:frame.height*previewScale}}/>):<Flatterzone paper={ref} zone={options.zone} onChange={onZoneChange}/>}
     {rail&&lines&&geometry.length===lines.length&&<LineMetricsRail lines={geometry} report={report} rail={rail}/>}
   </div>;
 }

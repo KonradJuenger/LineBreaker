@@ -3,7 +3,7 @@ import type {Candidate,DocumentSnapshot,SearchTelemetry} from '../shared/types';
 export function SearchReadout({stats,snapshot,candidate}:{stats?:SearchTelemetry;snapshot:DocumentSnapshot|null;candidate?:Candidate}){
   const number=(n:number)=>n.toLocaleString('en-US');
   const values=[
-    ['Frame',snapshot?`${snapshot.frame.width.toFixed(1)} × ${snapshot.frame.height.toFixed(1)} pt`:'—'],
+    [snapshot?.frames?'Linked frames':'Frame',snapshot?.frames?String(snapshot.frames.length):snapshot?`${snapshot.frame.width.toFixed(1)} × ${snapshot.frame.height.toFixed(1)} pt`:'—'],
     ['Search time',stats?`${(stats.elapsedMs/1000).toFixed(1)} s`:'—'],
     ['Comparisons',stats?number(stats.comparisons):'—'],
     ['Comparisons / s',stats&&stats.elapsedMs>0?number(Math.round(stats.comparisons/(stats.elapsedMs/1000))):'—'],

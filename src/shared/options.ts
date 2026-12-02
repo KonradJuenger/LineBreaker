@@ -6,7 +6,7 @@ export const DEFAULTS: OptimizerOptions = {
   pattern: ['short', 'long', 'long'], includeFinal: false,
   tracking: { enabled: false, min: -10, max: 10 },
   widthScale: { enabled: false, min: 0.98, max: 1.02 },
-  perLine: true, explicitBreaks: false, preserveLineCount: false,
+  perLine: true, explicitBreaks: false, preserveLineCount: false, allowFrameReflow: false,
   language: 'auto', hyphenate: true, minPrefix: 3, minSuffix: 4, maxHyphens: null,
   exceptions: {}, forbidden: [],
 };
@@ -25,7 +25,7 @@ export function validateOptions(value: unknown): OptimizerOptions {
   if (!o.exceptions || typeof o.exceptions !== 'object' || Array.isArray(o.exceptions) || !Array.isArray(o.forbidden) || o.forbidden.some(x => typeof x !== 'string')) throw new Error('Invalid word exceptions.');
   for (const [word, divided] of Object.entries(o.exceptions)) if (typeof divided !== 'string' || divided.replaceAll('|', '') !== word || !divided.includes('|')) throw new Error(`Use | to mark approved divisions in “${word}”.`);
   const {previewUpdatesPerSecond: _legacyRate,fontScale: _legacyFontScale,...saved}=structuredClone(o as OptimizerOptions & {previewUpdatesPerSecond?:unknown;fontScale?:unknown});
-  for(const key of ['avoidRivers','avoidShortEndings','preferPunctuation','anchorRhythm','fitTypography'] as const){
+  for(const key of ['avoidRivers','avoidShortEndings','preferPunctuation','anchorRhythm','fitTypography','allowFrameReflow'] as const){
     if(saved[key]===undefined)saved[key]=DEFAULTS[key];
     if(typeof saved[key]!=='boolean')throw new Error(`Invalid ${key}.`);
   }
