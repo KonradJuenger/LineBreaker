@@ -13,6 +13,12 @@ export function selectDiverseCandidates(input:Candidate[],limit=3,scope?:Scope):
   for(const c of [...input].sort((a,b)=>a.score-b.score)){const key=layoutKey(c,scope);if(!unique.has(key))unique.set(key,c);}
   const pool=[...unique.values()];if(!pool.length||limit<=0)return [];
   const best=pool.shift()!;const selected=[best];
+  const fixed=input.find(candidate=>candidate.breakOnly);
+  if(fixed&&fixed!==best&&limit>1){
+    selected.push(fixed);
+    const index=pool.findIndex(candidate=>layoutKey(candidate,scope)===layoutKey(fixed,scope));
+    if(index>=0)pool.splice(index,1);
+  }
   // Fixed line costs and difficult frames can raise every score. Keep the
   // allowable difference tied to the length of the layout, not its cost.
   const budget=Math.max(6,Math.min(14,lines(best,scope).length*.65));

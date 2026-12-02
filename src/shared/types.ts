@@ -1,3 +1,5 @@
+import type { LayoutReport } from '../core/layout-analysis';
+
 export type Rhythm = 'natural' | 'alternating' | 'short-long' | 'long-short' | 'custom';
 export type Language = 'de' | 'en-us' | 'en-gb';
 export interface Limits { enabled: boolean; min: number; max: number }
@@ -8,7 +10,7 @@ export interface OptimizerOptions {
   tracking: Limits; widthScale: Limits; fontScale: Limits;
   perLine: boolean; explicitBreaks: boolean; preserveLineCount: boolean;
   language: 'auto' | Language; hyphenate: boolean;
-  minPrefix: number; minSuffix: number; maxHyphens: number;
+  minPrefix: number; minSuffix: number; maxHyphens: number | null;
   exceptions: Record<string, string>; forbidden: string[];
 }
 export interface GlyphStyle {
@@ -34,13 +36,20 @@ export interface DocumentSnapshot {
 }
 export interface Adjustment { tracking: number; widthScale: number; fontScale: number }
 export interface WordGap {left:number;right:number}
+export type GeometrySource = 'native PDF' | 'shaped estimate' | 'fitted estimate';
+export type BreakKind = 'space' | 'pattern' | 'approved' | 'discretionary' | 'native division' | 'literal hyphen' | 'forced' | 'paragraph';
 export interface LineMeasurement extends Adjustment {
   wordGaps?: WordGap[];
+  geometrySource?: GeometrySource;
+  gapSource?: GeometrySource;
+  breakKind?: BreakKind;
   begin: number; end: number; next: number; text: string; width: number;
   available: number; x: number; y: number; height: number;
   hyphen: boolean; paragraph: number; final: boolean;
 }
 export interface Candidate {
+  report?: LayoutReport;
+  breakOnly?: boolean;
   rivers?: number;
   partial?: boolean;
   id: string; lines: LineMeasurement[]; score: number; changes: number;
@@ -51,6 +60,7 @@ export interface ApplyPatch {
   snapshotId: string; fingerprint: string; candidate: Candidate;
 }
 export interface ApplyResult { message:string;snapshot:DocumentSnapshot|null }
+export interface ApplyRejected { message:string;candidate:Candidate }
 export interface SearchTelemetry {phase:string;line:number;visited:number;total:number;comparisons:number;layouts:number;elapsedMs:number}
 export interface Progress { stage: string; completed: number; total: number;stats?:SearchTelemetry }
 export interface FontBinding { postscript: string; path: string; index: number }
@@ -62,7 +72,8 @@ export interface DesktopAPI {
   demo(): Promise<DocumentSnapshot>;
   optimize(options: OptimizerOptions): Promise<Candidate[]>;
   cancel(): Promise<void>;
-  apply(candidateId: string): Promise<ApplyResult>;
+  verify(candidateId: string): Promise<Candidate>;
+  apply(candidateId: string): Promise<ApplyResult | ApplyRejected>;
   resetLineBreaks(): Promise<ApplyResult>;
   addFont(): Promise<string | null>;
   savePreset(name: string, options: OptimizerOptions): Promise<void>;

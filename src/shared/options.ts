@@ -3,11 +3,11 @@ export const DEFAULTS: OptimizerOptions = {
   avoidRivers: true, avoidShortEndings: true, preferPunctuation: true,
   rhythm: 'natural', zone: 0.15, strength: 1, tolerance: 0.02,
   pattern: ['short', 'long', 'long'], includeFinal: false,
-  tracking: { enabled: true, min: -10, max: 10 },
+  tracking: { enabled: false, min: -10, max: 10 },
   widthScale: { enabled: false, min: 0.98, max: 1.02 },
   fontScale: { enabled: false, min: 0.98, max: 1.02 },
   perLine: true, explicitBreaks: false, preserveLineCount: false,
-  language: 'auto', hyphenate: true, minPrefix: 3, minSuffix: 4, maxHyphens: 2,
+  language: 'auto', hyphenate: true, minPrefix: 3, minSuffix: 4, maxHyphens: null,
   exceptions: {}, forbidden: [],
 };
 export function validateOptions(value: unknown): OptimizerOptions {
@@ -16,7 +16,7 @@ export function validateOptions(value: unknown): OptimizerOptions {
   if (!o || !['natural', 'alternating', 'short-long', 'long-short', 'custom'].includes(o.rhythm) ||
     !number(o.zone, 0.01, 0.5) || !number(o.strength, 0, 1) || !number(o.tolerance, 0, 0.2) ||
     !Array.isArray(o.pattern) || !o.pattern.length || o.pattern.length > 12 || o.pattern.some(p => !['short', 'medium', 'long'].includes(p)) ||
-    !['auto', 'de', 'en-us', 'en-gb'].includes(o.language) || !number(o.minPrefix, 2, 10) || !number(o.minSuffix, 2, 10) || !number(o.maxHyphens, 0, 10)) throw new Error('Invalid rhythm or hyphenation settings.');
+    !['auto', 'de', 'en-us', 'en-gb'].includes(o.language) || !number(o.minPrefix, 2, 10) || !number(o.minSuffix, 2, 10) || !(o.maxHyphens===null||number(o.maxHyphens, 0, 10))) throw new Error('Invalid rhythm or hyphenation settings.');
   for (const [key, min, max] of [['tracking', -100, 100], ['widthScale', 0.9, 1.1], ['fontScale', 0.9, 1.1]] as const) {
     const l = o[key];
     if (!l || typeof l.enabled !== 'boolean' || !number(l.min, min, max) || !number(l.max, min, max) || l.min > l.max) throw new Error(`Invalid ${key} limits.`);

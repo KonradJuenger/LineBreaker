@@ -1,10 +1,28 @@
 import { useEffect, useRef, useState } from 'react';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
+import {analyzeLayout,type LayoutReport} from '../core/layout-analysis';
+import type {DocumentSnapshot,LineMeasurement,OptimizerOptions} from '../shared/types';
+import {AnalysisMarks,AnalysisNotes,previewScale,type ProofOptions} from './PreviewAnalysis';
 
-export function PdfPreview({ file, width, height, zone, texture }: {file:string;width:number;height:number;zone:number;texture:boolean}) {
+type Props = {
+  file:string;
+  snapshot:DocumentSnapshot;
+  lines?:LineMeasurement[];
+  options:OptimizerOptions;
+  showBlocks:boolean;
+  showAnalysis:boolean;
+  report?:LayoutReport;
+  proof:ProofOptions;
+  side:string;
+};
+
+export function PdfPreview({file,snapshot,lines,options,showBlocks,showAnalysis,report,proof,side}:Props) {
+  const {width,height}=snapshot.frame;
   const ref=useRef<HTMLCanvasElement>(null);
-  const overlay=useRef<HTMLCanvasElement>(null);
+  const blocks=useRef<HTMLCanvasElement>(null);
   const [error,setError]=useState('');
+  const paper=useRef<HTMLDivElement>(null);
+  const [geometry,setGeometry]=useState<{file:string;baseline:number;xOffset:number}>();
   useEffect(()=>{
     let disposed=false;
     let destroy:(()=>void)|undefined;
@@ -19,10 +37,12 @@ export function PdfPreview({ file, width, height, zone, texture }: {file:string;
       if(disposed){await pdf.destroy();return;}
       const page=await pdf.getPage(1);
       if(disposed)return;
-      const viewport=page.getViewport({scale:1.25});
+      const viewport=page.getViewport({scale:previewScale});
       const canvas=ref.current;
-      if(!canvas)return;
+      const layer=blocks.current;
+      if(!canvas||!layer)return;
       canvas.dataset.rendered='false';
+      layer.dataset.rendered='false';
       const ratio=window.devicePixelRatio||1;
       canvas.width=Math.ceil(viewport.width*ratio);canvas.height=Math.ceil(viewport.height*ratio);
       canvas.style.width=`${viewport.width}px`;canvas.style.height=`${viewport.height}px`;
@@ -30,26 +50,48 @@ export function PdfPreview({ file, width, height, zone, texture }: {file:string;
       destroy=()=>{task.cancel();void pdf.destroy();};
       await task.promise;
       canvas.dataset.rendered='true';
-      const content=await page.getTextContent();if(disposed||!overlay.current)return;
-      const layer=overlay.current;layer.width=canvas.width;layer.height=canvas.height;layer.style.width=canvas.style.width;layer.style.height=canvas.style.height;
-      const ctx=layer.getContext('2d');if(!ctx)return;ctx.scale(ratio,ratio);
-      const palette=getComputedStyle(layer),wordFill=palette.getPropertyValue('--word-fill').trim(),wordStroke=palette.getPropertyValue('--word-stroke').trim(),spaceFill=palette.getPropertyValue('--space-fill').trim();
-      let previous:{right:number;y:number}|undefined;
+      const content=await page.getTextContent();if(disposed)return;
+      layer.width=canvas.width;layer.height=canvas.height;
+      layer.style.width=canvas.style.width;layer.style.height=canvas.style.height;
+      const ctx=layer.getContext('2d');
+      if(!ctx)return;
+      ctx.scale(ratio,ratio);
+      ctx.fillStyle='#000';
+      let firstBaseline=Infinity;
       for(const item of content.items){
         if(!('str' in item)||!item.str)continue;
         const [x,y]=viewport.convertToViewportPoint(item.transform[4],item.transform[5]);
-        const height=Math.max(7,item.height*1.25),width=item.width*1.25;
-        if(previous&&Math.abs(previous.y-y)<1&&x-previous.right>1){ctx.fillStyle=spaceFill;ctx.fillRect(previous.right,y-height*.8,x-previous.right,height);}
+        if(item.str.trim())firstBaseline=Math.min(firstBaseline,y/previewScale);
+        const height=Math.max(7,item.height*previewScale),width=item.width*previewScale;
         const family=content.styles[item.fontName]?.fontFamily??'serif';ctx.font=`${height}px ${family}`;
         const tokens=item.str.match(/\s+|\S+/g)??[];const measured=tokens.map(t=>ctx.measureText(t).width);const total=measured.reduce((a,b)=>a+b,0)||1;
         let left=x;
-        tokens.forEach((token,index)=>{const w=measured[index]/total*width,space=/\s/.test(token);ctx.fillStyle=space?spaceFill:wordFill;ctx.fillRect(left,y-height*.8,w,height);if(!space){ctx.strokeStyle=wordStroke;ctx.lineWidth=.5;ctx.strokeRect(left+.2,y-height*.8+.2,Math.max(0,w-.4),height-.4);}left+=w;});
-        previous={right:x+width,y};
+        for(const [index,token] of tokens.entries()){
+          const w=measured[index]/total*width,space=/\s/.test(token),top=y-height*.8;
+          if(!space)ctx.fillRect(left,top,w,height);
+          left+=w;
+        }
       }
-      layer.dataset.textureRendered='true';
+      layer.dataset.rendered='true';
+      if(Number.isFinite(firstBaseline))setGeometry({file,baseline:firstBaseline,xOffset:viewport.convertToViewportPoint(0,0)[0]/previewScale});
     }
     void render().catch(e=>{if(!disposed)setError(`Preview unavailable: ${e instanceof Error?e.message:String(e)}`);});
     return()=>{disposed=true;destroy?.();};
   },[file]);
-  return <div className="paper native-paper" style={{width:width*1.25,minHeight:height*1.25}}><div className="zone" style={{width:`${zone*100}%`}}/><canvas ref={ref} aria-label="Affinity-rendered text preview" role="img"/><canvas ref={overlay} className="word-texture" aria-hidden="true" style={{visibility:texture?'visible':'hidden'}}/>{error&&<p role="alert">{error}</p>}</div>;
+  const ready=showAnalysis&&geometry?.file===file?geometry:null;
+  const analysis=showAnalysis&&lines?.length?(report??analyzeLayout(lines,options,snapshot.selection,snapshot)):null;
+  const selection=proof.selection;
+  useEffect(()=>{
+    if(ready&&selection?.side===side)paper.current?.querySelector('[data-proof-line]')?.scrollIntoView({block:'nearest'});
+  },[ready,selection,side]);
+  return <>
+    <div ref={paper} className="paper native-paper" style={{width:width*previewScale,minHeight:height*previewScale}}>
+      <div className="zone" style={{width:`${options.zone*100}%`}}/>
+      <canvas ref={ref} aria-label="Affinity-rendered text preview" role="img" style={{visibility:showBlocks?'hidden':undefined}}/>
+      <canvas ref={blocks} className="word-blocks" role="img" aria-label="Affinity word blocks" hidden={!showBlocks}/>
+      {ready&&analysis&&lines&&<AnalysisMarks analysis={analysis} lines={lines} baselineOffset={ready.baseline} xOffset={ready.xOffset} side={side} proof={proof}/>}
+      {error&&<p role="alert">{error}</p>}
+    </div>
+    {analysis&&<AnalysisNotes analysis={analysis} side={side} proof={proof}/>}
+  </>;
 }

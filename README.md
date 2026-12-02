@@ -14,7 +14,7 @@ The optimizer runs locally. It uses **MCP for communication** and **Affinity's J
 
 - **Flexible rhythm:** natural, automatic alternating, short–long, long–short and repeating custom patterns. Automatic alternation chooses the better starting direction for each paragraph.
 - **Flatterzone controls:** adjust the depth of the ragged edge in percent or millimeters. Soft bounds let nearby breaks compete while strongly penalizing lines that end far too early.
-- **Bounded typography changes:** independently allow tracking, horizontal glyph scaling and font-size adjustments, per line or consistently within a paragraph.
+- **Breaks first:** the defaults preserve captured typography. Enable tracking, horizontal glyph scaling, or font-size adjustments independently to compare adjusted variants with the best feasible break-only setting.
 - **Hyphenation controls:** offline German and English patterns, automatic language detection, manual overrides and word exceptions. Successive hyphenated lines receive increasing penalties, with a configurable hard limit.
 - **Paragraph quality:** penalizes tiny closing lines, stranded punctuation and rivers of aligned word spaces. The Lines panel shows the estimated river count for each result.
 - **Distinct variants:** compare layouts with different line breaks. The app may return fewer than three when the constraints leave little room.
@@ -47,7 +47,7 @@ Launching again restores the existing window. Search settings survive reloads an
 2. Select one left-aligned, unlinked rectangular text frame. Selecting text within the frame limits optimization to its containing paragraphs.
 3. Click **Capture selection** in Line Breaker. The app reads the text, formatting and frame geometry, then checks that a temporary frame reproduces the original layout.
 4. Choose a rhythm, Flatterzone and typography limits. Click **Optimize paragraph**.
-5. Compare variants, select a verified result, and click **Apply in Affinity**.
+5. Compare the estimated variants. Click **Verify in Affinity** for a native preview of the selected variant, or click **Apply in Affinity** to verify and apply it in one step.
 6. Adjust the settings and search again. Apply refreshes the captured paragraph automatically.
 
 Each Apply is one undoable action in Affinity. Use **Example text** to try the controls before capturing a document.
@@ -64,9 +64,11 @@ The activity indicator stays visible during search and verification. **Exploring
 
 Explicit line breaks are optional and off by default. You can also preserve the line count or include the final line in the rhythm. Word spacing and frame geometry are preserved.
 
-Open **Line breaks** to toggle **Avoid space rivers**, **Avoid short final lines**, and **Respect punctuation** independently. All three are on by default and can be saved in presets. The Lines panel shows the river count when river checking is enabled.
+Open **Line breaks** to set ranking preferences for rivers, unindented paragraph breaks, and punctuation independently. The Lines panel shows the estimated river count when gap evidence is available. The hyphenation controls offer an optional cap on consecutive hyphens. The default uses a soft penalty.
 
-**Word / space** toggles the cyan word shading and violet space overlay. The boxes in Affinity-rendered previews are approximate visual guides.
+**Block** replaces words with solid black boxes in both previews, leaving the spacing and line breaks visible. Word box dimensions in Affinity-rendered previews are approximate.
+
+**Analysis** shows the contour, breaks, spacing, and paragraph cues in both previews. All overlays open together. Filter them by category or severity, select a finding to jump to its line and see the evidence, or select a line number in the Lines panel to inspect its measurements. The two previews highlight the same source span after reflow. The proof distinguishes shaped estimates from Affinity PDF geometry and reports unavailable spacing evidence.
 
 Natural rhythm discourages repeated line lengths and stair-step edges. Under **Custom**, try **Short, long, medium, long, short, medium** for a repeating rhythm with a target halfway through the Flatterzone. On wider lines, breaks after punctuation get a small preference when they compete with similarly good breaks. [TypeSCHOOL on Flattersatz](https://typeschool.de/typografie-flattersatz-soll-flattern/)
 
@@ -74,9 +76,9 @@ A space river is a track of aligned spaces across three or more lines. The optim
 
 ## How verification works
 
-HarfBuzz measures text from local font files. The search reuses feasible line measurements across paths and alternative passes. A small miss just inside the Flatterzone costs little, while substantially shorter lines and very short final fragments cost more. Predictions can differ from Affinity's composition, so finalists are checked in temporary Affinity documents.
+HarfBuzz measures text from local font files. The search reuses feasible line measurements across passes, analyzes the shortlist, and tries local reflows around prominent findings. Paragraph endings are evaluated in context. A short last line can make a flush paragraph start clearer. **More variants** reveals additional layouts when the search finds them.
 
-PDF.js reads the resulting line boundaries and widths and renders previews with embedded fonts. Affinity's measured widths replace estimates before candidates are ranked. Complete previews show **Estimated** before the check and **Verified** after a successful check.
+Verify and Apply check only the selected variant in a temporary Affinity document. PDF.js reads the resulting line boundaries and widths and renders the native preview with embedded fonts. A successful check is reused when applying a verified variant. If Affinity wraps the text differently, the rejected estimate stays available for comparison and you can try another variant.
 
 After Apply, the app checks that the result preserves verified line boundaries, matches widths within 0.25 pt, and fits the frame. A failed check triggers a rollback. A fingerprint of source text, formatting and geometry prevents applying a result to a changed document.
 
@@ -101,9 +103,12 @@ After Apply, the app checks that the result preserves verified line boundaries, 
 | `npm start` | Run that production build. |
 | `npm run test:ui` | Run desktop tests against the local build. |
 | `node scripts/benchmark-search.mjs` | Measure search time, time to the first complete layout and measurement reuse on five font-backed examples. |
+| `npm run benchmark:quality` | Run the internal German and English quality cases with the production worker and write the per-line JSON report and visual proof under `.flatterwerk/quality`. |
 | `npm run package` | Build a Windows NSIS installer in `release/`. |
 
-In one local run, the long alternating benchmark dropped from about 4.7 seconds to 0.29 seconds. A follow-up search for alternative breaks took about 38 ms with no new width measurements. These timings cover the optimizer. Affinity verification runs after the search.
+In one local run, the long alternating benchmark dropped from about 4.7 seconds to 0.29 seconds. A follow-up search for alternative breaks took about 38 ms with no new width measurements. These timings cover the optimizer. Affinity verification runs on demand.
+
+Use the quality runner with `--suite full` for all six passages, three measures, and Georgia and Arial. Use `--case` to repeat one passage, `--text` with `--language` and `--width` to measure your own text, or `--profile` to supply a JSON threshold and weight override. `--serif` and `--sans` accept local font files. The report records font hashes and marks the held-out passages. To compare a prior engine, supply its bundled desktop worker with `--legacy`. The current workspace has a pre-rewrite bundle at `.flatterwerk/flattersatz-legacy-worker.cjs`. A clean checkout can run the greedy and current comparison without that local artifact.
 
 To run integration tests with Affinity open and MCP enabled:
 

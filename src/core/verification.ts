@@ -13,7 +13,7 @@ export function extractLines(items: PositionedText[], snapshot: DocumentSnapshot
   rows.sort((a,b) => b[0].transform[5] - a[0].transform[5]);
   let cursor = 0;
   const firstY = rows[0]?.[0].transform[5] ?? 0;
-  const result = rows.map(row => {
+  const result = rows.map((row):LineMeasurement => {
     row.sort((a,b) => a.transform[4] - b.transform[4]);
     const text = row.map(i => i.str).join('');
     let wanted = normalized(text); let hyphen = false;
@@ -28,14 +28,18 @@ export function extractLines(items: PositionedText[], snapshot: DocumentSnapshot
     if (consumed !== wanted) throw new Error(`PDF text cannot be mapped at source position ${begin}.`);
     const end = cursor;
     while (snapshot.text[cursor] === ' ' || snapshot.text[cursor] === '\u00ad') cursor++;
-    const final = cursor >= snapshot.text.length || /[\n\u2028]/.test(snapshot.text[cursor]);
+    const forced=snapshot.text[cursor]==='\u2028';
+    const final = cursor >= snapshot.text.length || snapshot.text[cursor]==='\n';
+    const discretionary=snapshot.text.slice(end,cursor).includes('\u00ad');
     if (/[\n\u2028]/.test(snapshot.text[cursor] ?? 'x')) cursor++;
     const paragraph = snapshot.paragraphs.findIndex(p => begin >= p.begin && begin < p.end);
     const p = snapshot.paragraphs[paragraph];
     if (!p) throw new Error('PDF line outside a known paragraph.');
     const left = Math.min(...row.map(i => i.transform[4]));
     const right = Math.max(...row.map(i => i.transform[4] + i.width));
-    return { begin, end, next:cursor, text: snapshot.text.slice(begin,end), width:right-left, available:snapshot.frame.width-p.left-p.right-(begin===p.begin?p.first:0), x:left,y:firstY-row[0].transform[5],height:Math.max(...row.map(i=>i.height)),hyphen,paragraph,final,tracking:0,widthScale:1,fontScale:1 };
+    const visible=snapshot.text.slice(begin,end);
+    return { begin, end, next:cursor, text:visible, width:right-left, available:snapshot.frame.width-p.left-p.right-(begin===p.begin?p.first:0), x:left,y:firstY-row[0].transform[5],height:Math.max(...row.map(i=>i.height)),hyphen,paragraph,final,tracking:0,widthScale:1,fontScale:1,
+      geometrySource:'native PDF',breakKind:hyphen?discretionary?'discretionary':'native division':forced?'forced':final?'paragraph':/[-‐‑]$/u.test(visible)?'literal hyphen':'space' };
   });
   if (normalized(snapshot.text.slice(cursor))) throw new Error('PDF is missing source text, possibly because of overflow.');
   return result;
@@ -52,6 +56,8 @@ export function verifyCandidate(candidate: Candidate, actual: LineMeasurement[],
   return { ...candidate,status:'verified',lines:actual.map((line,i)=>{
     const estimated=candidate.lines[i];
     const scale=estimated.width>0?line.width/estimated.width:1;
-    return {...estimated,width:line.width,x:line.x,y:line.y,height:line.height,wordGaps:estimated.wordGaps?.map(gap=>({left:gap.left*scale,right:gap.right*scale}))};
+    return {...estimated,width:line.width,x:line.x,y:line.y,height:line.height,available:line.available,
+      geometrySource:'native PDF',gapSource:estimated.wordGaps?'fitted estimate':undefined,
+      wordGaps:estimated.wordGaps?.map(gap=>({left:gap.left*scale,right:gap.right*scale}))};
   }) };
 }

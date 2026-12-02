@@ -12,6 +12,7 @@
     "start": "node scripts/start.mjs",
     "test": "vitest run",
     "test:ui": "playwright test",
+    "benchmark:quality": "node scripts/benchmark-quality.mjs",
     "package": "npm run build && electron-builder --win nsis"
   },
   "dependencies": {

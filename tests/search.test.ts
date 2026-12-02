@@ -18,14 +18,16 @@ describe('rhythm search',()=>{
   it('returns no candidate when frame height is insufficient',()=>{expect(optimize({...snapshot,frame:{width:100,height:1}},DEFAULTS,(a,b)=>(b-a)*5)).toEqual([]);});
   it('rejects invalid limits and malformed exception words',()=>{expect(()=>validateOptions({...DEFAULTS,zone:NaN})).toThrow();expect(()=>validateOptions({...DEFAULTS,exceptions:{word:'wo|rk'}})).toThrow();});
   it('preserves paragraph-wide adjustments when requested',()=>{for(const c of optimize(snapshot,{...DEFAULTS,perLine:false},(a,b)=>(b-a)*5))expect(new Set(c.lines.map(l=>l.tracking)).size).toBe(1);});
-  it('heavily penalizes consecutive hyphens and resets the streak per paragraph',()=>{
+  it('raises the soft cost as a hyphen run grows and resets it per paragraph',()=>{
     const line={width:90,available:100,tracking:0,widthScale:1,fontScale:1,paragraph:0,hyphen:true,final:true} as LineMeasurement;
-    const isolated=scoreLine(line,[],DEFAULTS);expect(scoreLine(line,[line],DEFAULTS)-isolated).toBe(40);expect(scoreLine(line,[line,line],DEFAULTS)-isolated).toBe(160);
+    const isolated=scoreLine(line,[],DEFAULTS),pair=scoreLine(line,[line],DEFAULTS);
+    expect(pair).toBeGreaterThan(isolated);
+    expect(scoreLine(line,[line,line],DEFAULTS)).toBeGreaterThan(pair);
     expect(scoreLine({...line,paragraph:1},[line,line],DEFAULTS)).toBe(isolated);
   });
   it('does not return duplicate line-break layouts with different tracking',()=>{const c=optimize(snapshot,DEFAULTS,(a,b)=>(b-a)*5);expect(new Set(c.map(c=>c.lines.map(l=>l.end).join(','))).size).toBe(c.length);});
   it('chooses the better alternating direction separately for each paragraph',()=>{
-    const line={width:100,available:100,tracking:0,widthScale:1,fontScale:1,hyphen:false,final:false} as LineMeasurement;
+    const line={width:100,available:100,x:0,tracking:0,widthScale:1,fontScale:1,hyphen:false,final:false} as LineMeasurement;
     const lines=[100,80,100,80,100,80].map((width,i)=>({...line,width,paragraph:i<3?0:1}));
     const total=(rhythm:'alternating'|'short-long'|'long-short',items=lines)=>items.reduce((sum,l,i)=>sum+scoreLine(l,items.slice(0,i),{...DEFAULTS,rhythm,zone:.2}),0);
     expect(total('alternating')).toBeCloseTo(7.2);

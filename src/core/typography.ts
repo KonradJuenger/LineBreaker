@@ -1,5 +1,18 @@
-import type {LineMeasurement,WordGap} from '../shared/types';
+import type {LineMeasurement,OptimizerOptions,WordGap} from '../shared/types';
 import type {Measure} from './search';
+
+export const shortEndingRatio = .35;
+export const strandedAtStart = /^[,.;:!?%)\]»”’]/u;
+export const strandedAtEnd = /[([{«„“‘]$/u;
+export interface RiverPoint extends WordGap { line: number }
+
+export function inwardCut(before:LineMeasurement,middle:LineMeasurement,after:LineMeasurement,options:OptimizerOptions){
+  if(middle.paragraph!==before.paragraph||middle.paragraph!==after.paragraph||middle.final||(after.final&&!options.includeFinal))return 0;
+  const allowance=options.rhythm==='natural'?Math.min(options.zone,.12):options.zone;
+  const normalize=Math.max(before.available,middle.available,after.available,1);
+  const neighbors=Math.min(before.x+before.width,after.x+after.width);
+  return Math.max(0,(neighbors-middle.x-middle.width)/normalize-allowance-options.tolerance);
+}
 
 /** Use shaped advances to locate interior gaps. Never treat the rag as a gap. */
 export function measureWordGaps(line:LineMeasurement,text:string,measure:Measure):WordGap[]{
@@ -16,11 +29,11 @@ export function measureWordGaps(line:LineMeasurement,text:string,measure:Measure
 }
 
 /** Count a river when a chain of interior spaces reaches three consecutive lines. */
-export function analyzeRivers(lines:LineMeasurement[],selection:{begin:number;end:number}){
-  type Track=WordGap & {center:number;depth:number};
+export function analyzeRivers(lines:LineMeasurement[],selection:{begin:number;end:number},rivers?:RiverPoint[][]){
+  type Track=WordGap & {center:number;depth:number;path?:RiverPoint[]};
   let previous:Track[]=[];
   let paragraph=-1,count=0,cost=0;
-  for(const line of lines){
+  for(const [index,line] of lines.entries()){
     if(line.begin<selection.begin||line.begin>=selection.end){previous=[];continue;}
     if(line.paragraph!==paragraph){previous=[];paragraph=line.paragraph;}
     const used=new Set<Track>();
@@ -38,7 +51,12 @@ export function analyzeRivers(lines:LineMeasurement[],selection:{begin:number;en
       if(closest)used.add(closest);
       if(depth===3)count++;
       if(depth>=3)cost+=Math.min(3,.8+(depth-3)*.65);
-      tracks.push({left,right,center,depth});
+      const path=rivers?(closest?.path??[]):undefined;
+      if(path){
+        path.push({line:index,left,right});
+        if(depth===3)rivers!.push(path);
+      }
+      tracks.push({left,right,center,depth,path});
     }
     previous=tracks;
   }

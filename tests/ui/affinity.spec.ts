@@ -21,22 +21,49 @@ test('capture → native preview → optimize → verify → apply works without
     await expect(page.getByRole('img',{name:'Affinity-rendered text preview'})).toHaveCount(2);
     await page.getByLabel('Rhythm',{exact:true}).selectOption('alternating');
     await page.getByLabel('Flatterzone',{exact:true}).fill('20');
-    await page.evaluate(()=>{(window as any).searchPreviews=[];window.flatterwerk.onCandidates(c=>{const apply=[...document.querySelectorAll('button')].find(b=>b.textContent==='Apply in Affinity');(window as any).searchPreviews.push({status:c[0]?.status,applyDisabled:apply?.disabled});});});
+    await page.evaluate(()=>{
+      (window as any).searchPreviews=[];
+      (window as any).stages=[];
+      window.flatterwerk.onCandidates(c=>{(window as any).searchPreviews.push(c[0]?.status);});
+      window.flatterwerk.onProgress(p=>{(window as any).stages.push(p.stage);});
+    });
+    const stages=()=>page.evaluate(()=>(window as any).stages as string[]);
+    const verificationCount=async()=>(await stages()).filter(stage=>stage==='Verifying in Affinity…').length;
+    const variants=page.getByRole('group',{name:'Candidates'}).getByRole('button',{name:/^Variant /});
+    const apply=page.getByRole('button',{name:'Apply in Affinity',exact:true});
+    const verify=page.getByRole('button',{name:'Verify in Affinity',exact:true});
+    const status=page.getByRole('status');
+    async function tryVariants(action:typeof verify, terminal:RegExp, success:RegExp){
+      for(let index=0;;index++){
+        if(index>=await variants.count()){
+          const more=page.getByRole('button',{name:'More variants',exact:true});
+          if(!await more.count())throw new Error('No Affinity variant passed verification.');
+          await more.click();
+        }
+        await variants.nth(index).click();
+        const before=await verificationCount();
+        await action.click();
+        await expect(status).toHaveText(terminal,{timeout:30000});
+        expect(await verificationCount()).toBe(before+1);
+        if(success.test(await status.innerText()))return;
+        await expect(apply).toBeDisabled();
+      }
+    }
     await page.getByRole('button',{name:'Optimize paragraph',exact:true}).click();
-    await expect(page.getByRole('status')).toContainText('verified candidates',{timeout:60000});
+    await expect(status).toContainText('estimated candidates',{timeout:60000});
     await expect(page.locator('.river-count')).toHaveText(/Space rivers\s+\d+/);
-    await expect(page.getByRole('button',{name:'Apply in Affinity',exact:true})).toBeEnabled();
-    const previews=await page.evaluate(()=>(window as any).searchPreviews);
-    expect(previews.some((p:any)=>p.status==='estimated')).toBe(true);
-    expect(previews.some((p:any)=>p.status==='verified')).toBe(true);
-    expect(previews.every((p:any)=>p.applyDisabled)).toBe(true);
+    await expect(verify).toBeEnabled();
+    await expect(apply).toBeEnabled();
+    await expect(page.getByRole('img',{name:'Estimated text preview'})).toHaveCount(1);
+    expect(await verificationCount()).toBe(0);
+    const previews=await page.evaluate(()=>(window as any).searchPreviews as string[]);
+    expect(previews.length).toBeGreaterThan(0);
+    expect(previews.every(preview=>preview==='estimated')).toBe(true);
+    await tryVariants(verify,/Variant verified|Try another variant/,/^Variant verified$/);
+    await expect(variants.filter({hasText:'Verified'})).toHaveCount(1);
     expect(await page.getByRole('alert').allTextContents()).toEqual([]);
     const canvas=page.getByRole('img',{name:'Affinity-rendered text preview'}).first();
     await expect(canvas).toHaveAttribute('data-rendered','true');
-    const texture=page.locator('canvas.word-texture').first();
-    await expect(texture).toHaveAttribute('data-texture-rendered','true');
-    const colored=await texture.evaluate(element=>{const c=element as HTMLCanvasElement;const pixels=c.getContext('2d')!.getImageData(0,0,c.width,c.height).data;let count=0;for(let i=3;i<pixels.length;i+=4)if(pixels[i]>0)count++;return count;});
-    expect(colored).toBeGreaterThan(50);
     const darkFraction=await canvas.evaluate(element=>{
       const c=element as HTMLCanvasElement;const data=c.getContext('2d')!.getImageData(0,0,c.width,c.height).data;
       let dark=0;for(let i=0;i<data.length;i+=4)if(data[i]<100&&data[i+3]>200)dark++;
@@ -44,13 +71,44 @@ test('capture → native preview → optimize → verify → apply works without
     });
     expect(darkFraction).toBeGreaterThan(.005);expect(darkFraction).toBeLessThan(.5);
     await page.screenshot({path:'test-results/affinity-connected.png',fullPage:true});
-    await page.getByRole('button',{name:'Apply in Affinity',exact:true}).click();
-    await expect(page.getByRole('status')).toContainText('Applied',{timeout:30000});
+    const analysis=page.getByRole('button',{name:'Analysis',exact:true});
+    await page.getByRole('button',{name:'Block',exact:true}).click();
+    await expect(page.getByRole('img',{name:'Affinity-rendered text preview'})).toHaveCount(0);
+    const blocks=page.getByRole('img',{name:'Affinity word blocks'});
+    await expect(blocks).toHaveCount(2);
+    for(const block of await blocks.all()){
+      await expect(block).toHaveAttribute('data-rendered','true');
+      expect(await block.evaluate(element=>{
+        const c=element as HTMLCanvasElement;
+        const pixels=c.getContext('2d')!.getImageData(0,0,c.width,c.height).data;
+        let filled=0;
+        for(let i=0;i<pixels.length;i+=4){
+          if(!pixels[i+3])continue;
+          if(pixels[i]||pixels[i+1]||pixels[i+2])return 0;
+          if(pixels[i+3]===255)filled++;
+        }
+        return filled;
+      })).toBeGreaterThan(50);
+    }
+    await page.screenshot({path:testInfo.outputPath('block.png'),fullPage:true});
+    await analysis.click();
+    await expect(page.getByRole('img',{name:'Affinity-rendered text preview'})).toHaveCount(2);
+    await expect(page.locator('.analysis-notes')).toHaveCount(2);
+    await expect(page.locator('.analysis-marks [data-issue]').first()).toBeAttached();
+    await page.screenshot({path:testInfo.outputPath('analysis.png'),fullPage:true});
+    await analysis.click();
+    await expect(canvas).toBeVisible();
+    const checked=await verificationCount();
+    await apply.click();
+    await expect(status).toContainText('Applied',{timeout:30000});
+    expect(await verificationCount()).toBe(checked);
     await expect(page.getByLabel('Rhythm',{exact:true})).toBeEnabled();
     await expect(page.getByRole('button',{name:'Optimize paragraph',exact:true})).toBeEnabled();
     await page.getByLabel('Flatterzone',{exact:true}).fill('15');
     await page.getByRole('button',{name:'Optimize paragraph',exact:true}).click();
-    await expect(page.getByRole('status')).toContainText('verified candidates',{timeout:60000});
+    await expect(status).toContainText('estimated candidates',{timeout:60000});
+    expect(await verificationCount()).toBe(checked);
+    await tryVariants(apply,/Applied|Try another variant/,/^Applied/);
     expect(external).toEqual([]);
     await page.getByRole('button',{name:'Reset line breaks',exact:true}).click();
     await expect(page.getByRole('status')).toContainText('Line breaks reset',{timeout:30000});
@@ -62,6 +120,7 @@ test('capture → native preview → optimize → verify → apply works without
     await page.getByText('Hyphenation',{exact:true}).click();
     await expect(page.getByLabel('Language',{exact:true})).toHaveValue('auto');
     await expect(page.getByLabel('Language',{exact:true}).locator('option:checked')).toContainText('English');
+    await control.execute(fixtureSource,{undo:documentId});
     await control.execute(fixtureSource,{undo:documentId});
     await control.execute(fixtureSource,{undo:documentId});
   }finally{

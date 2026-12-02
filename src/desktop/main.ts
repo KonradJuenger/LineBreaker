@@ -3,11 +3,14 @@ import { join } from 'node:path';
 import { readFile, writeFile } from 'node:fs/promises';
 import { mkdirSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
+import { randomUUID } from 'node:crypto';
 import type { Candidate, DocumentSnapshot, FontBinding, OptimizerOptions } from '../shared/types';
 import { validateOptions } from '../shared/options';
 import { AffinityService } from './affinity-service';
 import { selectDiverseCandidates } from '../core/diversity';
-import { LIVE_UPDATES_PER_SECOND, previewLimiter } from '../core/intermediate';
+import {fitCapturedGaps} from './fit-gaps';
+import {greedyLayout} from '../core/greedy';
+import {makeMeasure} from './shaping';
 let window: BrowserWindow; let snapshot: DocumentSnapshot | null = null;
 let worker: Worker | null = null; let candidates: Candidate[] = []; const bindings: FontBinding[] = [];
 let affinity: AffinityService; let activeOperation = false; let cancelled = false;
@@ -26,6 +29,17 @@ async function exclusive<T>(run:()=>Promise<T>):Promise<T>{
 function checkCancelled(){if(cancelled)throw new Error('Operation cancelled.');}
 const presets: Record<string, OptimizerOptions> = {};
 function progress(stage: string, completed = 0, total = 1,stats?:import('../shared/types').SearchTelemetry) { window.webContents.send('progress', { stage, completed, total,stats }); }
+async function verifySelection(captured:DocumentSnapshot,candidate:Candidate):Promise<Candidate>{
+  if(candidate.status!=='estimated')return candidate;
+  progress('Verifying in Affinity…');
+  const checked=await affinity.verify(captured,candidate);
+  checkCancelled();
+  const updated=checked.status==='rejected'
+    ?{...checked,pdf:undefined,reason:`${checked.reason??'Affinity could not reproduce this variant.'} Try another variant, wider typography limits, or explicit line breaks.`}
+    :checked;
+  candidates=candidates.map(entry=>entry.id===updated.id?updated:entry);
+  return updated;
+}
 function demo(): DocumentSnapshot {
   const text = 'Typography gives language a visible rhythm. A deliberate alternation of short and long lines can bring structure to a paragraph, while a quieter edge suits continuous reading. The best setting depends on the words, the typeface, and the space available.';
   return { version: 1, id: 'demo', fingerprint: 'demo', name: '', text, positions: Array.from({ length: text.length + 1 }, (_, i) => i), glyphs: [{ begin: 0, end: text.length, family: 'Georgia', postscript: 'Georgia', style: 'Regular', size: 12, tracking: 0, scaleX: 1, scaleY: 1 }], paragraphs: [{ begin: 0, end: text.length, left: 0, right: 0, first: 0, leading: 17, before: 0, after: 0 }], selection: { begin: 0, end: text.length }, frame: { width: 270, height: 340 }, dpi: 72, warnings: ['Estimated study. Affinity verification is required before application.'], demo: true };
@@ -47,10 +61,27 @@ if(primaryInstance)app.whenReady().then(async () => {
     progress('Reading Affinity selection…');
     const captured=await affinity.capture();checkCancelled();
     progress('Finding fonts…');const {discoverFonts}=await import('./fonts');bindings.push(...await discoverFonts(captured.glyphs.map(g=>g.postscript),bindings));
+    await fitCapturedGaps(captured,bindings).catch(()=>{captured.warnings.push('Word gap estimates are unavailable for this capture.');});
     await save();checkCancelled();snapshot=captured;candidates=[];
     progress('Selection captured',1,1);return snapshot;
   }));
-  ipcMain.handle('demo', () => exclusive(async () => { snapshot = demo();candidates=[]; const fontPath = join(process.env.WINDIR ?? 'C:/Windows', 'Fonts', 'georgia.ttf'); try { await readFile(fontPath); if (!bindings.some(b => b.postscript === 'Georgia')) bindings.push({ postscript: 'Georgia', path: fontPath, index: 0 }); } catch { /* Add font remains available */ } return snapshot; }));
+  ipcMain.handle('demo', () => exclusive(async () => {
+    const study=demo();
+    const fontPath=join(process.env.WINDIR??'C:/Windows','Fonts','georgia.ttf');
+    try {
+      await readFile(fontPath);
+      if(!bindings.some(b=>b.postscript==='Georgia'))bindings.push({postscript:'Georgia',path:fontPath,index:0});
+      const engine=await makeMeasure(study,bindings);
+      try{study.originalLines=greedyLayout(study,engine.measure);}finally{engine.dispose();}
+    }catch{study.warnings.push('Add the Georgia font file to measure the example.');}
+    snapshot=study;candidates=[];
+    return study;
+  }));
+  async function recapture(target:DocumentSnapshot['target'],range:{first:number;last:number}){
+    const captured=await affinity.capture(target,range);
+    await fitCapturedGaps(captured,bindings).catch(()=>{captured.warnings.push('Word gap estimates are unavailable for this capture.');});
+    return captured;
+  }
   ipcMain.handle('addFont', async () => {
     const result = await dialog.showOpenDialog(window, { properties: ['openFile'], filters: [{ name: 'Font', extensions: ['ttf', 'otf', 'ttc'] }] }); if (result.canceled) return null;
     const {openSync}=await import('fontkit');const parsed = openSync(result.filePaths[0]); const fonts = 'fonts' in parsed ? parsed.fonts : [parsed];
@@ -60,7 +91,6 @@ if(primaryInstance)app.whenReady().then(async () => {
     if (!snapshot) throw new Error('Capture a frame or open a study first.');
     const captured=snapshot;
     const options = validateOptions(input);candidates=[];progress('Searching line breaks…');
-    const mayPreview=previewLimiter(LIVE_UPDATES_PER_SECOND);
     const estimated=await new Promise<Candidate[]>((resolve, reject) => {
       const active = new Worker(join(__dirname, 'worker.cjs'), { workerData: { snapshot, options, bindings } }); worker = active;
       let settled = false;
@@ -74,29 +104,31 @@ if(primaryInstance)app.whenReady().then(async () => {
       active.once('exit', () => { if (!settled) { worker = null; reject(new Error('Search cancelled.')); } });
     });
     checkCancelled();
-    if(captured.demo){candidates=selectDiverseCandidates(estimated,3,captured.selection);progress(`${candidates.length} estimated candidates`,1,1);return candidates;}
-    const proposals=selectDiverseCandidates(estimated,20,captured.selection);
-    if(proposals.length&&mayPreview())window.webContents.send('candidates',[proposals[0]]);
-    const verified:Candidate[]=[];let lastReason='No candidate fits within the selected limits.';
-    for(let i=0;i<proposals.length&&verified.length<3;i++){
-      checkCancelled();progress(`Verifying in Affinity ${i+1}/${proposals.length}`,i,proposals.length);
-      const checked=await affinity.verify(captured,proposals[i]);
-      if(checked.status==='verified'){verified.push(checked);checkCancelled();if(mayPreview())window.webContents.send('candidates',selectDiverseCandidates(verified,3,captured.selection));}else lastReason=checked.reason??lastReason;
-    }
-    checkCancelled();candidates=selectDiverseCandidates(verified,3,captured.selection);
-    if(!verified.length)throw new Error(`${lastReason} Try wider typography limits or enable explicit line breaks.`);
-    progress(`${candidates.length} verified candidates`,1,1);return candidates;
+    const searchId=randomUUID();
+    candidates=selectDiverseCandidates(estimated,captured.demo?3:20,captured.selection)
+      .map(candidate=>({...candidate,id:`${searchId}:${candidate.id}`}));
+    if(!candidates.length)throw new Error('No layout fits the selected limits. Try wider typography limits or a different rhythm.');
+    progress(`${candidates.length} estimated candidates`,1,1);return candidates;
   }));
   ipcMain.handle('cancel', async () => {cancelled=true;await worker?.terminate();worker=null;progress('Cancelling…');});
+  ipcMain.handle('verify', (_event,id) => exclusive(async()=>{
+    const candidate=candidates.find(c=>c.id===id);
+    if(!snapshot||snapshot.demo||!candidate)throw new Error('Capture an Affinity paragraph and select a variant first.');
+    const checked=await verifySelection(snapshot,candidate);
+    progress(checked.status==='verified'?'Variant verified':checked.reason??'Affinity could not reproduce this variant.',1,1);
+    return checked;
+  }));
   ipcMain.handle('apply', (_event, id) => exclusive(async () => {
     const candidate=candidates.find(c=>c.id===id);
-    if(!snapshot||snapshot.demo||!candidate||candidate.status!=='verified')throw new Error('Capture and verify an Affinity paragraph first.');
-    progress('Applying in Affinity…');await affinity.apply(snapshot,candidate);
+    if(!snapshot||snapshot.demo||!candidate)throw new Error('Capture an Affinity paragraph and select a variant first.');
+    const checked=await verifySelection(snapshot,candidate);
+    if(checked.status!=='verified')return {message:checked.reason??'Affinity could not reproduce this variant.',candidate:checked};
+    progress('Applying in Affinity…');await affinity.apply(snapshot,checked);
     const previous=snapshot;candidates=[];snapshot=null;
     const first=previous.paragraphs.findIndex(p=>previous.selection.begin>=p.begin&&previous.selection.begin<p.end);
     const last=previous.paragraphs.findIndex(p=>previous.selection.end-1>=p.begin&&previous.selection.end-1<p.end);
     let message='Applied · Ready for another search';
-    try{snapshot=await affinity.capture(previous.target,{first,last});}catch(error){message=`Applied. Capture selection again: ${(error as Error).message}`;}
+    try{snapshot=await recapture(previous.target,{first,last});}catch(error){message=`Applied. Capture selection again: ${(error as Error).message}`;}
     await save();progress(message,1,1);return {message,snapshot};
   }));
   ipcMain.handle('resetLineBreaks',()=>exclusive(async()=>{
@@ -105,7 +137,7 @@ if(primaryInstance)app.whenReady().then(async () => {
     const reset=await affinity.resetLineBreaks(snapshot);
     candidates=[];snapshot=null;
     let message='Line breaks reset · Ready for another search';
-    try{snapshot=await affinity.capture(reset.target,reset.paragraphRange);}catch(error){message=`Line breaks reset. Capture selection again: ${(error as Error).message}`;}
+    try{snapshot=await recapture(reset.target,reset.paragraphRange);}catch(error){message=`Line breaks reset. Capture selection again: ${(error as Error).message}`;}
     await save();progress(message,1,1);return {message,snapshot};
   }));
   ipcMain.handle('presets', () => presets);
