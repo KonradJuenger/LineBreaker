@@ -4,42 +4,36 @@ import { LIVE_UPDATES_PER_SECOND, previewLimiter } from './intermediate';
 import { hyphenationWords } from './language';
 import { analyzeRivers, inwardCut, strandedAtStart, strandedAtEnd } from './typography';
 import {edgeRelation} from './layout-analysis';
+import {METRIC_PROFILE} from './metric-profile';
+import {advanceRhythm,bestRhythmCost,initialRhythmCosts,type RhythmCosts} from './rhythm';
+import {adjustments,adjustmentCost,widthFitter} from './width-fit';
+export {target} from './rhythm';
 export interface Measure {
   (begin:number,end:number,hyphen:boolean,adjustment:Adjustment):number;
   widths?(begin:number,end:number,hyphen:boolean,adjustments:Adjustment[]):number[];
 }
 export interface SearchProgress {line:number;visited:number;total:number;comparisons:number;layouts:number}
 interface SearchObserver {
+  beamWidth?: number;
   progress?: (progress: SearchProgress) => void;
   explore?: (candidate: Candidate) => void;
   sample?: () => boolean;
 }
-export function target(o: OptimizerOptions, index: number, width: number) {
-  const pattern = o.rhythm === 'short-long' ? ['short', 'long'] : o.rhythm === 'long-short' ? ['long', 'short'] : o.pattern;
-  const length=pattern[index % pattern.length];
-  return width*(length==='short'?1-o.zone:length==='medium'?1-o.zone/2:1);
-}
-export function rhythmCost(line:LineMeasurement,index:number,o:OptimizerOptions,phase:'short-long'|'long-short') {
-  if(line.final&&!o.includeFinal)return 0;
-  const short=(index%2===0)===(phase==='short-long');
-  const wanted=line.available*(short?1-o.zone:1);
-  return o.strength*500*Math.max(0,Math.abs(line.width-wanted)/line.available-o.tolerance)**2;
-}
-interface ScoringContext {local:LineMeasurement[];count:number;shortFirst:number;longFirst:number;hyphens:number}
-const emptyContext:ScoringContext={local:[],count:0,shortFirst:0,longFirst:0,hyphens:0};
-function advanceScore(context:ScoringContext,line:LineMeasurement,options:OptimizerOptions):ScoringContext{
+interface ScoringContext {local:LineMeasurement[];count:number;rhythm:RhythmCosts;hyphens:number}
+const emptyContext:ScoringContext={local:[],count:0,rhythm:initialRhythmCosts,hyphens:0};
+function advanceScore(context:ScoringContext,line:LineMeasurement,rhythm:RhythmCosts):ScoringContext{
   return {
     local:[...context.local.slice(-1),line],count:context.count+1,
-    shortFirst:context.shortFirst+(options.rhythm==='alternating'?rhythmCost(line,context.count,options,'short-long'):0),
-    longFirst:context.longFirst+(options.rhythm==='alternating'?rhythmCost(line,context.count,options,'long-short'):0),
+    rhythm,
     hyphens:line.hyphen?context.hyphens+1:0,
   };
 }
-function baseLineCost(line:LineMeasurement,o:OptimizerOptions):number {
+function baseLineCost(line:LineMeasurement,o:OptimizerOptions,includeHyphenCost=true):number {
   const ratio = line.width / line.available;
   if (ratio > 1.0001) return Infinity;
-  let cost = (line.hyphen ? 2.5 : 0) + (line.final ? 0 : 1.2);
-  cost += Math.abs(line.tracking) / 15 + Math.abs(line.widthScale - 1) * 80 + Math.abs(line.fontScale - 1) * 100;
+  const divided=line.hyphen||line.breakKind==='literal hyphen';
+  let cost = (includeHyphenCost&&divided ? METRIC_PROFILE.weights.hyphen : 0) + (line.final ? 0 : 1.2);
+  cost += adjustmentCost(line)*(o.fitTypography ? .65 : 1);
   if(line.final&&!o.includeFinal)return cost;
   // Let a word fall slightly outside the zone without paying the same rate
   // as a line that ends far inside the column.
@@ -47,7 +41,7 @@ function baseLineCost(line:LineMeasurement,o:OptimizerOptions):number {
   const beyondShoulder=Math.max(0,shortfall-Math.max(.025,o.tolerance));
   return cost+75*shortfall**2+440*beyondShoulder**2;
 }
-export function scoreLine(line: LineMeasurement, previous: LineMeasurement[], o: OptimizerOptions,prepared?:ScoringContext,base?:number): number {
+export function scoreLine(line: LineMeasurement, previous: LineMeasurement[], o: OptimizerOptions,prepared?:ScoringContext,base?:number,nextRhythm?:RhythmCosts): number {
   let cost=base??baseLineCost(line,o);
   if(line.hyphen){let streak=prepared?.hyphens??0;if(!prepared)for(let i=previous.length-1;i>=0&&previous[i].paragraph===line.paragraph&&previous[i].hyphen;i--)streak++;cost+=3*streak*streak;}
   const ratio=line.width/line.available;
@@ -62,37 +56,33 @@ export function scoreLine(line: LineMeasurement, previous: LineMeasurement[], o:
   const local = prepared?.local??previous.filter(l => l.paragraph === line.paragraph);
   const count=prepared?.count??local.length;
   if(local.length>=2)cost+=600*inwardCut(local[local.length-2],local[local.length-1],line,o)**2;
-  if(o.rhythm==='alternating'){
-    // Compare the two complete phase costs, rather than choosing an easy target per line.
-    let shortFirst=prepared?.shortFirst??0,longFirst=prepared?.longFirst??0;
-    if(!prepared)for(let i=0;i<local.length;i++){shortFirst+=rhythmCost(local[i],i,o,'short-long');longFirst+=rhythmCost(local[i],i,o,'long-short');}
-    cost+=Math.min(shortFirst+rhythmCost(line,count,o,'short-long'),longFirst+rhythmCost(line,count,o,'long-short'))-Math.min(shortFirst,longFirst);
-  }
-  else if (o.rhythm !== 'natural') cost += o.strength * 500 * Math.max(0, Math.abs(line.width - target(o, count, line.available)) / line.available - o.tolerance) ** 2;
-  else if (local.length >= 2) {
+  if(o.rhythm!=='natural'||o.anchorRhythm){
+    const before=prepared?.rhythm??local.reduce((costs,row,i)=>advanceRhythm(costs,row,local[i-1],i,o),initialRhythmCosts);
+    const after=nextRhythm??advanceRhythm(before,line,local.at(-1),count,o);
+    cost+=bestRhythmCost(after,o)-bestRhythmCost(before,o);
+  }else if (local.length >= 2) {
     const a=local.at(-2)!,b=local.at(-1)!;
     if((o.includeFinal||!a.final&&!b.final)){
       const relation=edgeRelation(a,b,line,Math.max(a.available,b.available,line.available,1));
       if(relation.step)cost+=.7;
-      if(relation.flat)cost+=.9;
+      if(relation.flat&&[a,b,line].every(row=>row.width/row.available>.96))cost+=.9;
+      const variation=Math.max(Math.abs(relation.first),Math.abs(relation.second));
+      if(relation.turn&&variation>=.01&&variation<Math.min(.06,o.zone*.4))cost+=.55;
     }
   }
   if (local.length) cost += Math.abs(line.tracking - local.at(-1)!.tracking) / 40;
   return cost;
 }
-export function scoreLayout(lines:LineMeasurement[],options:OptimizerOptions,selection:DocumentSnapshot['selection']):number {
+export function scoreLayout(lines:LineMeasurement[],options:OptimizerOptions,selection:DocumentSnapshot['selection'],includeHyphenCost=true):number {
   let score=options.avoidRivers?analyzeRivers(lines,selection).cost:0;
   let context=emptyContext,paragraph=-1;
   for(const line of lines){
     if(line.paragraph!==paragraph){context=emptyContext;paragraph=line.paragraph;}
-    if(line.begin>=selection.begin&&line.begin<selection.end)score+=scoreLine(line,context.local,options,context);
-    context=advanceScore(context,line,options);
+    const rhythm=advanceRhythm(context.rhythm,line,context.local.at(-1),context.count,options);
+    if(line.begin>=selection.begin&&line.begin<selection.end)score+=scoreLine(line,context.local,options,context,baseLineCost(line,options,includeHyphenCost),rhythm);
+    context=advanceScore(context,line,rhythm);
   }
   return score;
-}
-export function adjustments(o: OptimizerOptions): Adjustment[] {
-  const values = (l: typeof o.tracking, normal: number) => l.enabled ? [...new Set([l.min, (l.min + l.max) / 2, l.max, Math.max(l.min, Math.min(l.max, normal))])] : [normal];
-  return values(o.tracking, 0).flatMap(tracking => values(o.widthScale, 1).flatMap(widthScale => values(o.fontScale, 1).map(fontScale => ({ tracking, widthScale, fontScale }))));
 }
 type Divisions=ReadonlyMap<number,boolean|'approved'|'pattern'>;
 export function optimize(snapshot: DocumentSnapshot, options: OptimizerOptions, measure: Measure, divisions: Divisions = new Map(), avoidBreaks?:ReadonlySet<number>,onCandidate?:(candidate:Candidate)=>void,observer?:SearchObserver): Candidate[] {
@@ -103,10 +93,27 @@ export function optimize(snapshot: DocumentSnapshot, options: OptimizerOptions, 
 export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions,measure:Measure,divisions:Divisions=new Map()) {
   const o = validateOptions(options);
   const typography = adjustments(o);
-  type Move = {line:LineMeasurement; style:number; base:number};
+  const fit=o.fitTypography&&o.perLine&&typography.length>1?widthFitter(o,typography):undefined;
+  type Move = {line:LineMeasurement; style:number; base:number; blankHeight:number};
   type MoveSet = {moves:Move[];byStyle:Move[][];paragraph:number;locked:boolean};
   type State = {lines:LineMeasurement[]; score:number; y:number; style:number; key:string; context:ScoringContext};
-  const initial:State={lines:[],score:0,y:0,style:-1,key:'',context:emptyContext};
+  // Empty paragraphs occupy vertical space but have no visible PDF line.
+  const blanks=new Map<number,{next:number;height:number}>();
+  for(let i=snapshot.paragraphs.length-1;i>=0;i--){
+    const paragraph=snapshot.paragraphs[i];
+    const text=snapshot.text.slice(paragraph.begin,paragraph.end);
+    if(text.trim())continue;
+    const suffix=blanks.get(paragraph.end);
+    const height=paragraph.before+paragraph.leading*text.split('\u2028').length+paragraph.after;
+    blanks.set(paragraph.begin,{next:suffix?.next??paragraph.end,height:height+(suffix?.height??0)});
+  }
+  const initialBlank=blanks.get(0);
+  const start=initialBlank?.next??0;
+  const initial:State={lines:[],score:0,y:initialBlank?.height??0,style:-1,key:'',context:emptyContext};
+  function makeMove(line:LineMeasurement,style:number,base:number):Move{
+    const blank=blanks.get(line.next);
+    return {line:blank?{...line,next:blank.next}:line,style,base,blankHeight:blank?.height??0};
+  }
   const expectedLines=o.preserveLineCount?snapshot.originalLines?.length:undefined;
   const active=(line:LineMeasurement)=>line.begin>=snapshot.selection.begin&&line.begin<snapshot.selection.end;
   const original=new Map(snapshot.originalLines?.map(line=>[line.begin,line]));
@@ -150,7 +157,7 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
       snapshot.text.slice(end,next).includes('\u2028')?'forced':'space';
     return {end,next,hyphen,breakKind};
   });
-  const positions=[...new Set([0,...boundaries.map(b=>b.next),...[...original.values()].map(l=>l.next)])].sort((a,b)=>a-b);
+  const positions=[...new Set([start,...boundaries.map(b=>b.next),...[...original.values()].map(l=>l.next),...[...blanks.values()].map(blank=>blank.next)])].sort((a,b)=>a-b);
   function getMoves(begin:number,onMeasure:()=>void):MoveSet{
     const cached=measureCache.get(begin);
     if(cached)return cached;
@@ -162,7 +169,7 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
     if(!p)return group;
     if(locked){
       const line=original.get(begin);
-      if(line)group.moves.push({line,style:-1,base:0});
+      if(line)group.moves.push(makeMove(line,-1,0));
       if(snapshot.originalLines)return group;
     }
     const first=begin===p.begin;
@@ -177,11 +184,19 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
       if(end>boundary)break;
       const final=!hyphen&&next>=boundary;
       if(locked&&hyphen)continue;
-      const styles=locked?[{tracking:0,widthScale:1,fontScale:1}]:typography;
-      const widths=measure.widths?.(begin,end,hyphen,styles);
+      let styles=locked?[{tracking:0,widthScale:1}]:typography;
+      let widths=measure.widths?.(begin,end,hyphen,styles);
       // The production shaper has positive Latin advances. Leave room for
       // kerning and a removed discretionary mark before stopping this span.
       if(widths?.every(width=>width>available+24))break;
+      if(fit&&!locked&&(!final||breakKind==='forced'||o.includeFinal)){
+        widths??=styles.map(adjustment=>measure(begin,end,hyphen,adjustment));
+        const extra=fit(widths,available);
+        if(extra.length){
+          styles=[...styles,...extra];
+          widths.push(...(measure.widths?.(begin,end,hyphen,extra)??extra.map(adjustment=>measure(begin,end,hyphen,adjustment))));
+        }
+      }
       let size:number|undefined,text:string|undefined;
       for(const [style,adjustment] of styles.entries()){
         onMeasure();
@@ -189,12 +204,12 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
         if(width>available+0.001||width<0||!Number.isFinite(width))continue;
         size??=Math.max(10,...snapshot.glyphs.filter(g=>g.begin<end&&g.end>begin).map(g=>g.size));
         text??=snapshot.text.slice(begin,end).replaceAll('\u00ad','')+(hyphen?'-':'');
-        const height=Math.max(p.leading,size*adjustment.fontScale*1.2);
+        const height=Math.max(p.leading,size*1.2);
         const line:LineMeasurement={...adjustment,begin,end,next,text,width,available,x,y:0,height,
           final:final&&breakKind!=='forced',hyphen,paragraph,
           breakKind:breakKind==='forced'?breakKind:final?'paragraph':!hyphen&&/[-‐‑]$/u.test(text)?'literal hyphen':breakKind,
           geometrySource:'shaped estimate'};
-        const move={line,style,base:locked?0:baseLineCost(line,o)};
+        const move=makeMove(line,style,locked?0:baseLineCost(line,o));
         group.moves.push(move);
         if(!o.perLine)(group.byStyle[style]??=[]).push(move);
       }
@@ -244,7 +259,7 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
     }
     function toCandidate(state:State,id:string):Candidate{
       const lines=state.lines;
-      return {id,lines,score:scoreLayout(lines,o,snapshot.selection),changes:lines.filter(line=>active(line)&&(line.tracking!==0||line.fontScale!==1||line.widthScale!==1||line.hyphen)).length,status:'estimated',options:o};
+      return {id,lines,score:scoreLayout(lines,o,snapshot.selection),changes:lines.filter(line=>active(line)&&(line.tracking!==0||line.widthScale!==1||line.hyphen)).length,status:'estimated',options:o};
     }
     function record(state:State){
       layouts++;
@@ -261,7 +276,7 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
     const reflowStart=window?.baseline[window.first].begin,reflowEnd=window?.baseline[window.last].next;
     const comparisonBudget=window?100_000:2_000_000;
     function pass(limit:number){
-      const pending=new Map<number,State[]>([[0,[initial]]]);
+      const pending=new Map<number,State[]>([[start,[initial]]]);
       for(const begin of positions){
         if(complete.size&&comparisons>=comparisonBudget)return;
         const paths=pending.get(begin);
@@ -278,19 +293,22 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
           const sameParagraph=scoring.local.length>0;
           if(window&&!pinned&&(begin<reflowStart!||begin>=reflowEnd!))continue;
           const eligible=!locked&&!o.perLine&&sameParagraph?(byStyle[state.style]??[]):moves;
-          for(const {line,style,base} of eligible){
+          for(const {line,style,base,blankHeight} of eligible){
             if(complete.size&&comparisons>=comparisonBudget)return;
             comparisons++;
             if((comparisons&127)===0)progress();
-            if(pinned&&(line.next!==pinned.next||line.end!==pinned.end||line.hyphen!==pinned.hyphen||line.tracking!==pinned.tracking||line.widthScale!==pinned.widthScale||line.fontScale!==pinned.fontScale))continue;
+            if(pinned&&(line.next!==pinned.next||line.end!==pinned.end||line.hyphen!==pinned.hyphen||line.tracking!==pinned.tracking||line.widthScale!==pinned.widthScale))continue;
             if(window&&!pinned&&line.next>reflowEnd!)continue;
             if(line.hyphen&&!locked&&o.maxHyphens!==null&&scoring.hyphens>=o.maxHyphens)continue;
             const count=state.lines.length+1;
             if(expectedLines!==undefined&&(count>expectedLines||count===expectedLines&&line.next<snapshot.text.length))continue;
             const y=state.y+(begin===p.begin?p.before:0);
             if(y+line.height>snapshot.frame.height+0.001)continue;
-            const cost=locked?0:scoreLine(line,state.lines,o,scoring,base)+(avoidBreaks?.has(line.end)&&!line.final ? .8 : 0);
-            const next={lines:[...state.lines,{...line,y}],score:state.score+cost,y:y+line.height+(line.next>=p.end?p.after:0),style,key:`${state.key},${line.end}:${line.hyphen?1:0}`,context:advanceScore(scoring,line,o)};
+            const nextY=y+line.height+(line.next>=p.end?p.after:0)+blankHeight;
+            if(blankHeight&&nextY>snapshot.frame.height+0.001)continue;
+            const rhythm=advanceRhythm(scoring.rhythm,line,scoring.local.at(-1),scoring.count,o);
+            const cost=locked?0:scoreLine(line,state.lines,o,scoring,base,rhythm)+(avoidBreaks?.has(line.end)&&!line.final ? .8 : 0);
+            const next={lines:[...state.lines,{...line,y}],score:state.score+cost,y:nextY,style,key:`${state.key},${line.end}:${line.hyphen?1:0}`,context:advanceScore(scoring,line,rhythm)};
             visited=Math.max(visited,line.next);depth=Math.max(depth,count);
             if(line.next>=snapshot.text.length){
               if(expectedLines===undefined||count===expectedLines)record(next);
@@ -310,9 +328,9 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
       if(candidate.score<previewScore){previewScore=candidate.score;onCandidate(candidate);}
     }
     progress(true);
-    pass(window?4:2);
+    pass(window?4:observer?.beamWidth??2);
     publish();
-    if(!window)pass(20);
+    if(!window&&observer?.beamWidth===undefined)pass(20);
     publish();
     progress(true);
     return [...complete.values()].sort((a,b)=>a.score-b.score).slice(0,100)

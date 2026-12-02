@@ -15,7 +15,7 @@ export async function makeMeasure(snapshot: DocumentSnapshot, bindings: FontBind
     const face = hb.createFace(blob, binding.index); const font = hb.createFont(face);
     fonts.set(style.postscript, { blob, face, font });
   }
-  // Shaping is independent of the tracking/size/width adjustments below.
+  // Shaping is independent of the tracking and width adjustments below.
   // Keep the intrinsic width and tracking contribution, rather than shaping
   // the same fragment again for every combination of search settings.
   type Metrics={width:number;tracking:number};
@@ -46,7 +46,7 @@ export async function makeMeasure(snapshot: DocumentSnapshot, bindings: FontBind
     return metrics;
   }
   function adjustedWidth(metrics:Metrics,adjustment:Adjustment){
-    return (metrics.width+adjustment.tracking*metrics.tracking)*adjustment.fontScale*adjustment.widthScale;
+    return (metrics.width+adjustment.tracking*metrics.tracking)*adjustment.widthScale;
   }
   const measure:Measure=(begin,end,hyphen,adjustment)=>adjustedWidth(shape(begin,end,hyphen),adjustment);
   measure.widths=(begin,end,hyphen,adjustments)=>{

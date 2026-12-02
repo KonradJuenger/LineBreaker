@@ -13,11 +13,12 @@ The optimizer runs locally. It uses **MCP for communication** and **Affinity's J
 ## Features
 
 - **Flexible rhythm:** natural, automatic alternating, short–long, long–short and repeating custom patterns. Automatic alternation chooses the better starting direction for each paragraph.
+- **Two search modes:** Explicit searches within your rules. Implicit keeps your rhythm and Flatterzone and tries combinations of composition controls, then shows which settings and adjustments each result used.
 - **Flatterzone controls:** adjust the depth of the ragged edge in percent or millimeters. Soft bounds let nearby breaks compete while strongly penalizing lines that end far too early.
-- **Breaks first:** the defaults preserve captured typography. Enable tracking, horizontal glyph scaling, or font-size adjustments independently to compare adjusted variants with the best feasible break-only setting.
+- **Breaks first:** the defaults preserve captured typography. Enable tracking and horizontal glyph scaling independently to compare adjusted variants with the best feasible break-only setting.
 - **Hyphenation controls:** offline German and English patterns, automatic language detection, manual overrides and word exceptions. Successive hyphenated lines receive increasing penalties, with a configurable hard limit.
 - **Paragraph quality:** penalizes tiny closing lines, stranded punctuation and rivers of aligned word spaces. The Lines panel shows the estimated river count for each result.
-- **Distinct variants:** compare layouts with different line breaks. The app may return fewer than three when the constraints leave little room.
+- **Distinct variants:** compare layouts with different line breaks. Tight constraints can leave fewer results to compare.
 - **Live feedback:** an activity indicator, live counters, and previews of promising layouts as the search progresses. The line-length graph shows how each line fits the Flatterzone.
 - **Reusable settings:** save named presets, reset earlier line breaks and apply changes as a single undoable action.
 
@@ -46,11 +47,11 @@ Launching again restores the existing window. Search settings survive reloads an
 1. Enable Affinity's MCP server in **Settings**, allow the required desktop file access, and restart Affinity.
 2. Select one left-aligned, unlinked rectangular text frame. Selecting text within the frame limits optimization to its containing paragraphs.
 3. Click **Capture selection** in Line Breaker. The app reads the text, formatting and frame geometry, then checks that a temporary frame reproduces the original layout.
-4. Choose a rhythm, Flatterzone and typography limits. Click **Optimize paragraph**.
+4. Choose **Explicit** or **Implicit**, then set the rhythm and Flatterzone. In Explicit, set any additional rules and typography limits. Click **Optimize paragraph**.
 5. Compare the estimated variants. Click **Verify in Affinity** for a native preview of the selected variant, or click **Apply in Affinity** to verify and apply it in one step.
 6. Adjust the settings and search again. Apply refreshes the captured paragraph automatically.
 
-Each Apply is one undoable action in Affinity. Use **Example text** to try the controls before capturing a document.
+Each Apply is one undoable action in Affinity. Use **Example text** to try the controls on a three-paragraph study before capturing a document.
 
 ### Reset an earlier optimization
 
@@ -60,17 +61,23 @@ Paragraph breaks, ordinary hyphens and current typography are preserved. Reset i
 
 ### Search settings and progress
 
+Implicit keeps the chosen rhythm and Flatterzone. The variant grid sits to the left of the text preview. It starts with **Line breaks only** and ends with wider tracking and glyph-width limits. Each row names the changes it permits and shows up to four distinct compositions in increasing cost order. Color and the numeric cost use the same scale across rows. Select a variant to see it in the preview and review its limits, actual adjustments, and search rules. Implicit detects the language from the source and leaves forced line breaks off. Switching back to Explicit restores the manual settings.
+
 The activity indicator stays visible during search and verification. **Exploring** previews show promising partial layouts. Once the search finds a complete layout, the preview shows it and can swap in an improvement. Previews and search counters update automatically.
 
 Explicit line breaks are optional and off by default. You can also preserve the line count or include the final line in the rhythm. Word spacing and frame geometry are preserved.
 
 Open **Line breaks** to set ranking preferences for rivers, unindented paragraph breaks, and punctuation independently. The Lines panel shows the estimated river count when gap evidence is available. The hyphenation controls offer an optional cap on consecutive hyphens. The default uses a soft penalty.
 
-**Block** replaces words with solid black boxes in both previews, leaving the spacing and line breaks visible. Word box dimensions in Affinity-rendered previews are approximate.
+Use the **Original / Result** toggle above the text to switch sources in the same frame. **Text**, **Block**, and **Analysis** sit beside it. **Block** replaces words with solid black boxes, leaving the spacing and line breaks visible. Word box dimensions in Affinity-rendered previews are approximate.
 
-**Analysis** shows the contour, breaks, spacing, and paragraph cues in both previews. All overlays open together. Filter them by category or severity, select a finding to jump to its line and see the evidence, or select a line number in the Lines panel to inspect its measurements. The two previews highlight the same source span after reflow. The proof distinguishes shaped estimates from Affinity PDF geometry and reports unavailable spacing evidence.
+Move the pointer over either preview to reveal the Flatterzone, then drag its inner edge. The guide hides after 1.5 seconds of inactivity. Changing the zone leaves the current composition in place until the next search.
 
-Natural rhythm discourages repeated line lengths and stair-step edges. Under **Custom**, try **Short, long, medium, long, short, medium** for a repeating rhythm with a target halfway through the Flatterzone. On wider lines, breaks after punctuation get a small preference when they compete with similarly good breaks. [TypeSCHOOL on Flattersatz](https://typeschool.de/typografie-flattersatz-soll-flattern/)
+**Analysis** shows contour, breaks, spacing, and paragraph cues for the displayed text, with counts comparing the original and selected result. All overlays open together, and every hyphenated break is marked and carries a cost. Hover a callout for an explanation. The sidebar starts collapsed and opens when you select a finding or line. **Line metrics** shows a hideable strip beside either source. Its translucent labels flag applied tracking or scaling, hyphenated breaks, and Flatterzone shortfalls.
+
+Rhythm defaults to comparing neighboring line endings. A clear alternation can sit anywhere inside the Flatterzone, and an even run can score better than a shallow zigzag. Enable **Anchor rhythm to column edges** in Explicit mode to reward endings close to their targets. A long line aims for the outer edge, a short line for the inner edge, and a medium line for the midpoint. With Natural rhythm, the toggle favors the outer edge. Natural rhythm also looks for stair-step edges and accidental straight runs near the outer edge.
+
+**Fine-fit tracking and scaling** calculates per-line values within the enabled bounds and considers combinations when one adjustment falls short. Paragraph-wide adjustments use shared samples. The optimizer weighs the improved fit against the typography changes and verifies native results in Affinity on demand. On wider lines, breaks after punctuation get a small preference when they compete with similarly good breaks. [TypeSCHOOL on Flattersatz](https://typeschool.de/typografie-flattersatz-soll-flattern/)
 
 A space river is a track of aligned spaces across three or more lines. The optimizer estimates the position of internal word spaces on shortlisted layouts and penalizes connected tracks, with a larger penalty for longer rivers. After verification, the estimates are fitted to Affinity's measured line positions and widths. [Finding Paths and Damming Rivers](https://report-hub.scs.carleton.ca/thesisPage/12/)
 

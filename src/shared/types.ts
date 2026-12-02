@@ -1,13 +1,15 @@
 import type { LayoutReport } from '../core/layout-analysis';
 
 export type Rhythm = 'natural' | 'alternating' | 'short-long' | 'long-short' | 'custom';
+export type SearchMode = 'explicit' | 'implicit';
 export type Language = 'de' | 'en-us' | 'en-gb';
 export interface Limits { enabled: boolean; min: number; max: number }
 export interface OptimizerOptions {
   avoidRivers: boolean; avoidShortEndings: boolean; preferPunctuation: boolean;
   rhythm: Rhythm; zone: number; strength: number; tolerance: number;
+  anchorRhythm: boolean; fitTypography: boolean;
   pattern: ('short' | 'medium' | 'long')[]; includeFinal: boolean;
-  tracking: Limits; widthScale: Limits; fontScale: Limits;
+  tracking: Limits; widthScale: Limits;
   perLine: boolean; explicitBreaks: boolean; preserveLineCount: boolean;
   language: 'auto' | Language; hyphenate: boolean;
   minPrefix: number; minSuffix: number; maxHyphens: number | null;
@@ -34,7 +36,7 @@ export interface DocumentSnapshot {
   target?: { documentId: string; nodeId: string; history: number };
   rawBox?: { x: number; y: number; width: number; height: number };
 }
-export interface Adjustment { tracking: number; widthScale: number; fontScale: number }
+export interface Adjustment { tracking: number; widthScale: number }
 export interface WordGap {left:number;right:number}
 export type GeometrySource = 'native PDF' | 'shaped estimate' | 'fitted estimate';
 export type BreakKind = 'space' | 'pattern' | 'approved' | 'discretionary' | 'native division' | 'literal hyphen' | 'forced' | 'paragraph';
@@ -48,6 +50,8 @@ export interface LineMeasurement extends Adjustment {
   hyphen: boolean; paragraph: number; final: boolean;
 }
 export interface Candidate {
+  searchMode?: SearchMode;
+  searchPass?: number;
   report?: LayoutReport;
   breakOnly?: boolean;
   rivers?: number;
@@ -70,7 +74,7 @@ export interface DesktopAPI {
   connect(): Promise<SessionState>;
   capture(): Promise<DocumentSnapshot>;
   demo(): Promise<DocumentSnapshot>;
-  optimize(options: OptimizerOptions): Promise<Candidate[]>;
+  optimize(options: OptimizerOptions, mode?: SearchMode): Promise<Candidate[]>;
   cancel(): Promise<void>;
   verify(candidateId: string): Promise<Candidate>;
   apply(candidateId: string): Promise<ApplyResult | ApplyRejected>;

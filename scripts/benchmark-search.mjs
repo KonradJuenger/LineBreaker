@@ -21,7 +21,7 @@ const cases=[
   ['opening study',paragraph,270,{rhythm:'alternating'}],
   ['long alternating',`${paragraph} ${paragraph} ${paragraph}`,310,{rhythm:'alternating',zone:.2}],
   ['narrow natural',german,105,{rhythm:'natural'}],
-  ['wide adjustment ranges',paragraph,210,{rhythm:'short-long',widthScale:{enabled:true,min:.94,max:1.04},fontScale:{enabled:true,min:.96,max:1.04}}],
+  ['wide adjustment ranges',paragraph,210,{rhythm:'short-long',tracking:{enabled:true,min:-10,max:10},widthScale:{enabled:true,min:.94,max:1.04}}],
   ['multiple paragraphs',`${paragraph}\n${german}\n${paragraph}`,230,{rhythm:'custom',zone:.25,perLine:false}],
 ];
 for(const [name,text,width,options] of cases){

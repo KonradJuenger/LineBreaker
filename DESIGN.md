@@ -11,14 +11,20 @@ Line Breaker is a desktop typography instrument. Every visible indicator represe
 
 ## Analysis colors
 
-Tokens live in `src/ui/style.css` and use OKLab.
+Saturated sRGB anchors define the proof palette in `src/ui/style.css`. The transparent fills are mixed in OKLab.
 
-- Cyan signal: the Flatterzone and active exploration. The line profile and its axes use black.
-- Violet: space rivers and hyphenation marks.
-- Muted green: a verified result, also identified by its text label.
+- White, neutral grays, and black define the application shell, including controls and charts. Only the proof marks and their matching key swatches use color. The frame dimensions and text origin stay fixed across Text, Block, and Analysis.
+- Cyan and blue mark contour problems, violet marks divisions, turquoise marks space rivers, orange marks isolated words, and pure magenta marks one-word endings.
+- Proof rectangles pair translucent fills with opaque strokes of the same tone. Overlapping fills remain visible. Add connectors for groups and rivers. A one-word ending gets a small labeled callout.
 - Black/white inversion: selected variants and enabled analysis overlay.
 
-Block replaces words with black boxes. Analysis opens with all proof categories visible. Put contour marks in the rag, division marks below the words, and river tracks in the interior spaces. The finding index and line inspector expose the same evidence without relying on color. Filter by category or severity and link the two proofs by source span. Affinity preview boxes and space positions are approximate.
+The header puts example, capture, and reset actions on the left and optimize, verify, and apply on the right. Optimize uses a solid red fill. Above the preview, one toggle shows both Original and Result and highlights the active source. Text, Block, and Analysis sit beside it. The source and display settings are independent and use the same frame. Both sources have the same draggable Flatterzone guide, which fades after pointer inactivity. The details sidebar starts collapsed and opens over the workspace to keep the preview in place. Analysis callouts describe the finding on hover. The finding index and line inspector expose the same evidence without relying on color. Affinity preview boxes and space positions are approximate.
+
+The line inspector covers the original and the result, including lines with no finding. It lists fit, contour, word, break, spacing, paragraph, and adjustment measurements with evidence source where available. Each proof has expandable category totals and paragraph measurements.
+
+Original and Result share a hideable strip of line measurements anchored to their baselines. Its space stays reserved while hidden. Fill stays neutral. Applied tracking and glyph-width changes, hyphenated breaks, and Flatterzone shortfalls use small translucent labels. A row opens the full inspector. Individual hyphenated breaks get their own Analysis marks and cost.
+
+Explicit and Implicit share the rhythm and Flatterzone controls. Explicit exposes edge anchoring and fine typography fitting alongside the rule controls and presets. The variants panel sits left of the preview. The Implicit grid runs from fewer to wider permissions vertically and from lower to higher cost across four columns. Tinted cells pair the shared cost scale with numeric values. The selected variant shows its limits and actual adjustments.
 
 ## Measurements and motion
 
@@ -28,4 +34,4 @@ The line profile has a fixed 0–100% axis; each point is a line's width divided
 
 The search activity mark indicates ongoing work. Exploration previews show leading partial paths until the search finds a complete layout. Partial paths cannot be applied. Preview and counter updates are capped automatically. Do not add simulated activity.
 
-At narrower window widths, stack document previews and arrange measurements in two rows rather than clipping the comparison.
+At narrower window widths, place the variants panel below the preview and arrange measurements in two rows.

@@ -38,7 +38,7 @@ export function extractLines(items: PositionedText[], snapshot: DocumentSnapshot
     const left = Math.min(...row.map(i => i.transform[4]));
     const right = Math.max(...row.map(i => i.transform[4] + i.width));
     const visible=snapshot.text.slice(begin,end);
-    return { begin, end, next:cursor, text:visible, width:right-left, available:snapshot.frame.width-p.left-p.right-(begin===p.begin?p.first:0), x:left,y:firstY-row[0].transform[5],height:Math.max(...row.map(i=>i.height)),hyphen,paragraph,final,tracking:0,widthScale:1,fontScale:1,
+    return { begin, end, next:cursor, text:visible, width:right-left, available:snapshot.frame.width-p.left-p.right-(begin===p.begin?p.first:0), x:left,y:firstY-row[0].transform[5],height:Math.max(...row.map(i=>i.height)),hyphen,paragraph,final,tracking:0,widthScale:1,
       geometrySource:'native PDF',breakKind:hyphen?discretionary?'discretionary':'native division':forced?'forced':final?'paragraph':/[-‐‑]$/u.test(visible)?'literal hyphen':'space' };
   });
   if (normalized(snapshot.text.slice(cursor))) throw new Error('PDF is missing source text, possibly because of overflow.');

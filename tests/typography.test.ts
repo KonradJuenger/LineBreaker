@@ -7,7 +7,7 @@ import type {LineMeasurement} from '../src/shared/types';
 
 const line=(overrides:Partial<LineMeasurement>={}):LineMeasurement=>({
   begin:0,end:10,next:11,text:'some words',width:180,available:200,x:0,y:0,height:12,
-  final:false,hyphen:false,paragraph:0,tracking:0,widthScale:1,fontScale:1,...overrides,
+  final:false,hyphen:false,paragraph:0,tracking:0,widthScale:1,...overrides,
 });
 const selection={begin:0,end:100};
 

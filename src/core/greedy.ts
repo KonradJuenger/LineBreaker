@@ -15,7 +15,7 @@ export function greedyLayout(snapshot:DocumentSnapshot,measure:Measure):LineMeas
       const available=snapshot.frame.width-x-p.right;
       const forced=snapshot.text.indexOf('\u2028',begin);
       const limit=forced>=0&&forced<p.end?forced:p.begin+text.length;
-      const adjustment={tracking:0,widthScale:1,fontScale:1};
+      const adjustment={tracking:0,widthScale:1};
       let end=begin,width=0;
       for(const local of endings){
         const stop=p.begin+local;

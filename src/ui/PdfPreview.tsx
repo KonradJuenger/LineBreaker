@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import {analyzeLayout,type LayoutReport} from '../core/layout-analysis';
 import type {DocumentSnapshot,LineMeasurement,OptimizerOptions} from '../shared/types';
-import {AnalysisMarks,AnalysisNotes,previewScale,type ProofOptions} from './PreviewAnalysis';
+import {AnalysisMarks,type ProofOptions} from './PreviewAnalysis';
+import {previewScale,wordBlockHeightEm} from './specimen';
+import {LineMetricsRail,type LineRailOptions} from './LineMetricsRail';
+import {Flatterzone} from './Flatterzone';
 
 type Props = {
   file:string;
@@ -11,12 +14,14 @@ type Props = {
   options:OptimizerOptions;
   showBlocks:boolean;
   showAnalysis:boolean;
+  onZoneChange?:(zone:number)=>void;
   report?:LayoutReport;
   proof:ProofOptions;
   side:string;
+  rail?:LineRailOptions;
 };
 
-export function PdfPreview({file,snapshot,lines,options,showBlocks,showAnalysis,report,proof,side}:Props) {
+export function PdfPreview({file,snapshot,lines,options,showBlocks,showAnalysis,onZoneChange,report,proof,side,rail}:Props) {
   const {width,height}=snapshot.frame;
   const ref=useRef<HTMLCanvasElement>(null);
   const blocks=useRef<HTMLCanvasElement>(null);
@@ -62,13 +67,14 @@ export function PdfPreview({file,snapshot,lines,options,showBlocks,showAnalysis,
         if(!('str' in item)||!item.str)continue;
         const [x,y]=viewport.convertToViewportPoint(item.transform[4],item.transform[5]);
         if(item.str.trim())firstBaseline=Math.min(firstBaseline,y/previewScale);
-        const height=Math.max(7,item.height*previewScale),width=item.width*previewScale;
-        const family=content.styles[item.fontName]?.fontFamily??'serif';ctx.font=`${height}px ${family}`;
+        const fontSize=item.height*previewScale,width=item.width*previewScale;
+        const blockHeight=fontSize*wordBlockHeightEm;
+        const family=content.styles[item.fontName]?.fontFamily??'serif';ctx.font=`${fontSize}px ${family}`;
         const tokens=item.str.match(/\s+|\S+/g)??[];const measured=tokens.map(t=>ctx.measureText(t).width);const total=measured.reduce((a,b)=>a+b,0)||1;
         let left=x;
         for(const [index,token] of tokens.entries()){
-          const w=measured[index]/total*width,space=/\s/.test(token),top=y-height*.8;
-          if(!space)ctx.fillRect(left,top,w,height);
+          const w=measured[index]/total*width,space=/\s/.test(token);
+          if(!space)ctx.fillRect(left,y-blockHeight,w,blockHeight);
           left+=w;
         }
       }
@@ -84,14 +90,12 @@ export function PdfPreview({file,snapshot,lines,options,showBlocks,showAnalysis,
   useEffect(()=>{
     if(ready&&selection?.side===side)paper.current?.querySelector('[data-proof-line]')?.scrollIntoView({block:'nearest'});
   },[ready,selection,side]);
-  return <>
-    <div ref={paper} className="paper native-paper" style={{width:width*previewScale,minHeight:height*previewScale}}>
-      <div className="zone" style={{width:`${options.zone*100}%`}}/>
+  return <div ref={paper} className="paper native-paper" style={{width:width*previewScale,height:height*previewScale}}>
       <canvas ref={ref} aria-label="Affinity-rendered text preview" role="img" style={{visibility:showBlocks?'hidden':undefined}}/>
       <canvas ref={blocks} className="word-blocks" role="img" aria-label="Affinity word blocks" hidden={!showBlocks}/>
       {ready&&analysis&&lines&&<AnalysisMarks analysis={analysis} lines={lines} baselineOffset={ready.baseline} xOffset={ready.xOffset} side={side} proof={proof}/>}
+      <Flatterzone paper={paper} zone={options.zone} onChange={onZoneChange}/>
+      {rail&&lines&&geometry?.file===file&&<LineMetricsRail lines={lines} report={report} rail={rail} baseline={geometry.baseline}/>}
       {error&&<p role="alert">{error}</p>}
-    </div>
-    {analysis&&<AnalysisNotes analysis={analysis} side={side} proof={proof}/>}
-  </>;
+  </div>;
 }

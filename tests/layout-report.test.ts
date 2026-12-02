@@ -1,12 +1,14 @@
 import {expect,it} from 'vitest';
 import {analyzeLayout} from '../src/core/layout-analysis';
 import {DEFAULTS} from '../src/shared/options';
-import type {LineMeasurement,ParagraphStyle} from '../src/shared/types';
+import {reportCandidate} from '../src/core/candidate-report';
+import {METRIC_PROFILE} from '../src/core/metric-profile';
+import type {DocumentSnapshot,LineMeasurement,ParagraphStyle} from '../src/shared/types';
 
 const selection={begin:0,end:500};
 const row=(i:number,fields:Partial<LineMeasurement>={}):LineMeasurement=>({
   begin:i*20,end:i*20+19,next:(i+1)*20,text:'ordinary line here',width:90,available:100,
-  x:0,y:i*14,height:14,hyphen:false,paragraph:0,final:false,tracking:0,widthScale:1,fontScale:1,...fields,
+  x:0,y:i*14,height:14,hyphen:false,paragraph:0,final:false,tracking:0,widthScale:1,...fields,
 });
 const style:ParagraphStyle={begin:0,end:100,left:0,right:0,first:0,leading:14,before:0,after:0};
 
@@ -45,6 +47,18 @@ it('records a repeated division, split lengths, and rule severity',()=>{
   expect(report.findings).toContainEqual(expect.objectContaining({issue:'repeated',lines:[0,1]}));
 });
 
+it('marks and charges a single well-formed hyphenated break once',()=>{
+  const source={text:'Flattersatz',selection,paragraphs:[style],frame:{width:100,height:300}} as DocumentSnapshot;
+  const plain=row(0,{begin:0,end:7,next:7,text:'Flatter'});
+  const divided={...plain,text:'Flatter-',hyphen:true,breakKind:'pattern' as const};
+  const score=(line:LineMeasurement)=>reportCandidate(source,{id:'comparison',lines:[line],
+    options:DEFAULTS,score:0,changes:0,status:'estimated'});
+  const result=score(divided);
+  expect(result.report?.findings).toEqual([expect.objectContaining({issue:'hyphen',line:0,
+    values:{kind:'pattern',word:'Flattersatz'},cost:METRIC_PROFILE.weights.hyphen})]);
+  expect(result.score-score(plain).score).toBeCloseTo(METRIC_PROFILE.weights.hyphen);
+});
+
 it('labels spacing provenance and distinguishes a missing measurement from zero rivers',()=>{
   const glyphs=[{begin:0,end:500,size:12,family:'Test',postscript:'Test',style:'',tracking:0,scaleX:1,scaleY:1}];
   const aligned=[0,1,2].map(i=>row(i,{wordGaps:[{left:31,right:34}],gapSource:'fitted estimate'}));
@@ -63,7 +77,10 @@ it('uses paragraph cues rather than penalizing a short last word',()=>{
   const ambiguous=[row(0),row(1,{final:true}),row(2,{paragraph:1})];
   expect(analyzeLayout(ambiguous,DEFAULTS,selection,source).findings.some(f=>f.issue==='paragraph')).toBe(true);
   const short=[ambiguous[0],{...ambiguous[1],width:24,text:'Gewitter.'},ambiguous[2]];
-  expect(analyzeLayout(short,DEFAULTS,selection,source).findings.some(f=>f.issue==='ending'||f.issue==='paragraph')).toBe(false);
+  const shortReport=analyzeLayout(short,DEFAULTS,selection,source);
+  expect(shortReport.findings.some(f=>f.issue==='ending'||f.issue==='paragraph')).toBe(false);
+  expect(shortReport.findings).toContainEqual(expect.objectContaining({issue:'singleWord',line:1,severity:'warning',cost:0}));
+  expect(analyzeLayout([short[1]],DEFAULTS,selection,source).findings.some(f=>f.issue==='singleWord')).toBe(false);
   const indented={...source,paragraphs:[style,{...paragraphs[1],first:10}]};
   expect(analyzeLayout(ambiguous,DEFAULTS,selection,indented).findings.some(f=>f.issue==='paragraph')).toBe(false);
 });

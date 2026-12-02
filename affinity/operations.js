@@ -119,7 +119,6 @@ function flatterwerkOperation(input) {
         const deltas=[]; const a=run.glyphAtts;
         if(line.tracking) deltas.push(StoryDelta.createGlyphDouble(GlyphAttDoubleType.CharacterSpacing,a.characterSpacing+line.tracking/1000));
         if(line.widthScale!==1) deltas.push(StoryDelta.createGlyphDouble(GlyphAttDoubleType.ScaleX,a.scaleX*line.widthScale));
-        if(line.fontScale!==1) deltas.push(StoryDelta.createGlyphDouble(GlyphAttDoubleType.Height,a.height*line.fontScale));
         // Protect each planned fragment; line boundaries remain eligible to reflow.
         deltas.push(StoryDelta.createIsNoBreak(true));
         builder.addCommand(DocumentCommand.createFormatText(select(doc,frame,begin,end),StoryDelta.createComposite(deltas)));

@@ -1,6 +1,6 @@
 /** Version the thresholds and weights together so experiment outputs stay comparable. */
 export const METRIC_PROFILE = {
-  id: 'flattersatz-v1',
+  id: 'flattersatz-v2',
   nearEdge: .025,
   exposedEdge: .045,
   wideGapEm: .48,
@@ -9,7 +9,7 @@ export const METRIC_PROFILE = {
   preferredFragment: 4,
   weights: {
     flat: .9, stair: .7, bulge: 1.8, tip: 2.4, repeated: 3,
-    shortFragment: .7, singleLetter: 9, gap: 5, paragraph: 2,
+    hyphen: 2.5, shortFragment: .7, singleLetter: 9, gap: 5, paragraph: 2,
   },
 };
 export type MetricProfile = typeof METRIC_PROFILE;

@@ -97,7 +97,9 @@ for(const font of (values.suite==='quick'?fonts.slice(0,1):fonts)){
     try{
       const greedy=reportCandidate(snapshot,{lines:greedyLayout(snapshot,engine.measure),options},profile);
       const current=await runWorker(workerFile,input);
-      const legacyResult=hasLegacy?await runWorker(legacy,input):null;
+      const legacyResult=hasLegacy?await runWorker(legacy,{
+        ...input,options:{...options,fontScale:{enabled:false,min:1,max:1}},
+      }):null;
       if(legacyResult?.candidate)legacyResult.candidate=reportCandidate(snapshot,legacyResult.candidate,profile);
       const summarize=result=>result?.candidate?{firstMs:result.firstMs,elapsedMs:result.elapsedMs,
         explored:result.telemetry?.comparisons,lines:result.candidate.lines.length,score:result.candidate.score,

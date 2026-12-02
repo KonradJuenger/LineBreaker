@@ -1,6 +1,5 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { prepareSearch } from '../core/search';
 import { makeMeasure } from './shaping';
 import { resolveLanguage,hyphenationWords } from '../core/language';
@@ -9,30 +8,45 @@ import { LIVE_UPDATES_PER_SECOND, previewLimiter } from '../core/intermediate';
 import {measureWordGaps} from '../core/typography';
 import {reportCandidate} from '../core/candidate-report';
 import {METRIC_PROFILE,type MetricProfile} from '../core/metric-profile';
-const require = createRequire(__filename);
+import {groupImplicitCandidates,implicitSettings} from '../core/implicit-search';
+import type {Candidate,DocumentSnapshot,FontBinding,OptimizerOptions,SearchMode} from '../shared/types';
+
 async function run() {
-  const { snapshot, options, bindings } = workerData;
+  const {snapshot,options,bindings,mode='explicit'}=workerData as {
+    snapshot:DocumentSnapshot; options:OptimizerOptions; bindings:FontBinding[]; mode?:SearchMode;
+  };
   const started=Date.now();
   const progress=(stage:string)=>parentPort!.postMessage({type:'progress',stage});
   const profile:MetricProfile=workerData.profile??METRIC_PROFILE;
-  const divisions = new Map<number, 'approved'|'pattern'>();
-  if (options.hyphenate) {
-    progress('Preparing hyphenation…');
-    const language=resolveLanguage(snapshot,options.language);
+  type Divisions=Map<number,'approved'|'pattern'>;
+  const divisionCache=new Map<string,Divisions>();
+  const words=hyphenationWords(snapshot.text);
+  async function loadDivisions(settings:OptimizerOptions):Promise<Divisions>{
+    if(!settings.hyphenate)return new Map();
+    const language=resolveLanguage(snapshot,settings.language);
+    const key=[language,settings.minPrefix,settings.minSuffix].join('/');
+    const cached=divisionCache.get(key);
+    if(cached)return cached;
     const hyphenopoly = await import('hyphenopoly');
-    const hyphenate = await hyphenopoly.default.config({ require: [language], hyphen: '|', leftmin: options.minPrefix, rightmin: options.minSuffix, loader: (file: string, directory: URL) => readFile(new URL(file, directory)) }).get(language);
-    for (const {word,boundaries} of hyphenationWords(snapshot.text)) {
-      if (options.forbidden.includes(word)) continue;
-      const split = options.exceptions[word] ?? hyphenate(word);
+    const hyphenate = await hyphenopoly.default.config({ require: [language], hyphen: '|', leftmin: settings.minPrefix, rightmin: settings.minSuffix, loader: (file: string, directory: URL) => readFile(new URL(file, directory)) }).get(language);
+    const divisions:Divisions=new Map();
+    for (const {word,boundaries} of words) {
+      if (settings.forbidden.includes(word)) continue;
+      const split = settings.exceptions[word] ?? hyphenate(word);
       let offset = 0;
-      const approved=Object.hasOwn(options.exceptions,word);
+      const approved=Object.hasOwn(settings.exceptions,word);
       for (const part of split.split('|').slice(0, -1)) {
         offset += part.length;
-        if (approved||offset >= options.minPrefix && word.length - offset >= options.minSuffix)
+        if (approved||offset >= settings.minPrefix && word.length - offset >= settings.minSuffix)
           divisions.set(boundaries[offset],approved?'approved':'pattern');
       }
     }
+    divisionCache.set(key,divisions);
+    return divisions;
   }
+  const plans=mode==='implicit'?implicitSettings(options,Boolean(snapshot.originalLines?.length)):[options];
+  if(plans[0].hyphenate)progress('Preparing hyphenation…');
+  const divisions=await loadDivisions(plans[0]);
   progress('Loading font measurements…');
   const engine = await makeMeasure(snapshot, bindings);
   try {
@@ -48,26 +62,26 @@ async function run() {
       };
     };
     let bestShown=Infinity;
-    const show=(candidate:import('../shared/types').Candidate)=>parentPort!.postMessage({type:'preview',candidate});
-    const preview=(candidate:import('../shared/types').Candidate)=>{
+    const show=(candidate:Candidate)=>parentPort!.postMessage({type:'preview',candidate});
+    const preview=(candidate:Candidate)=>{
       if(candidate.score>=bestShown||bestShown!==Infinity&&!mayPreview())return;
       bestShown=candidate.score;
       show(candidate);
     };
-    const explore=(candidate:import('../shared/types').Candidate)=>{
+    const explore=(candidate:Candidate)=>{
       if(bestShown===Infinity&&mayPreview())show(candidate);
     };
     const gapCache=new Map<string,ReturnType<typeof measureWordGaps>>();
-    type Candidate=import('../shared/types').Candidate;
-    const rank=(candidates:Candidate[],limit=24)=>candidates.slice(0,limit).map(candidate=>{
+    const rank=(candidates:Candidate[],limit=24,searchPass?:number)=>candidates.slice(0,limit).map(candidate=>{
       const lines=candidate.lines.map(line=>{
         if(line.begin<snapshot.selection.begin||line.begin>=snapshot.selection.end)return line;
-        const key=[line.begin,line.end,line.hyphen,line.tracking,line.widthScale,line.fontScale].join(':');
+        const key=[line.begin,line.end,line.hyphen,line.tracking,line.widthScale].join(':');
         let wordGaps=gapCache.get(key);
         if(!wordGaps){wordGaps=measureWordGaps(line,snapshot.text,engine.measure);gapCache.set(key,wordGaps);}
         return {...line,wordGaps,gapSource:'shaped estimate' as const};
       });
-      return reportCandidate(snapshot,{...candidate,lines,options},profile);
+      const effective=mode==='implicit'?{...candidate,searchMode:mode,searchPass}:{...candidate,options};
+      return reportCandidate(snapshot,{...effective,lines},profile);
     }).sort((a,b)=>a.score-b.score||a.changes-b.changes);
     function merge(candidates:Candidate[]){
       const unique=new Map<string,Candidate>();
@@ -77,8 +91,21 @@ async function run() {
       }
       return [...unique.values()];
     }
-    const enabled=options.tracking.enabled||options.widthScale.enabled||options.fontScale.enabled;
-    const base=enabled?{...options,tracking:{...options.tracking,enabled:false},widthScale:{...options.widthScale,enabled:false},fontScale:{...options.fontScale,enabled:false}}:options;
+    if(mode==='implicit'){
+      const found:Candidate[]=[];
+      for(const [index,settings] of plans.entries()){
+        const label='Exploring settings '+(index+1)+'/'+plans.length;
+        const search=prepareSearch(snapshot,settings,engine.measure,await loadDivisions(settings));
+        const candidates=rank(search(undefined,undefined,{sample,progress:report(label),beamWidth:4}),5,index);
+        if(candidates.length)preview(candidates[0]);
+        found.push(...candidates);
+      }
+      const candidates=groupImplicitCandidates(found,snapshot.selection);
+      parentPort!.postMessage({candidates:candidates.map((candidate,index)=>({...candidate,id:'candidate-'+index}))});
+      return;
+    }
+    const enabled=options.tracking.enabled||options.widthScale.enabled;
+    const base=enabled?{...options,tracking:{...options.tracking,enabled:false},widthScale:{...options.widthScale,enabled:false}}:options;
     function runSearch(settings:typeof base,label:string){
       const search=prepareSearch(snapshot,settings,engine.measure,divisions);
       let candidates=rank(search(undefined,preview,{sample,progress:report(label),explore}));

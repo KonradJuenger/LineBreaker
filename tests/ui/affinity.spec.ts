@@ -8,7 +8,7 @@ test('capture → native preview → optimize → verify → apply works without
   let documentId='';
   let app:Awaited<ReturnType<typeof electron.launch>>|undefined;
   try{
-    await control.connect();documentId=(await control.execute<{id:string}>(fixtureSource,{})).id;
+    await control.connect();documentId=(await control.execute<{id:string}>(fixtureSource,{font:'Georgia-Bold'})).id;
     const env=Object.fromEntries(Object.entries(process.env).filter((entry):entry is[string,string]=>entry[1]!==undefined&&entry[0]!=='ELECTRON_RUN_AS_NODE'));
     env.LINE_BREAKER_USER_DATA=testInfo.outputPath('profile');
     app=await electron.launch({args:process.env.FLATTERWERK_EXECUTABLE?[]:['.'],executablePath:process.env.FLATTERWERK_EXECUTABLE,env});
@@ -18,7 +18,10 @@ test('capture → native preview → optimize → verify → apply works without
     await page.getByRole('button',{name:'Capture selection',exact:true}).click();
     await expect(page.getByRole('status')).toHaveText('Selection captured',{timeout:45000});
     await expect(page.locator('.connection')).toHaveText('Affinity connected');
-    await expect(page.getByRole('img',{name:'Affinity-rendered text preview'})).toHaveCount(2);
+    await expect(page.getByRole('img',{name:'Affinity-rendered text preview'})).toHaveCount(1);
+    const sourceToggle=page.getByRole('group',{name:'View controls'}).getByRole('button',{name:'Show result',exact:true});
+    await expect(sourceToggle).toHaveAttribute('aria-pressed','false');
+    await expect(page.getByRole('region',{name:'Original line metrics'}).getByRole('button',{name:'Inspect line 1',exact:true})).toBeVisible();
     await page.getByLabel('Rhythm',{exact:true}).selectOption('alternating');
     await page.getByLabel('Flatterzone',{exact:true}).fill('20');
     await page.evaluate(()=>{
@@ -34,10 +37,11 @@ test('capture → native preview → optimize → verify → apply works without
     const verify=page.getByRole('button',{name:'Verify in Affinity',exact:true});
     const status=page.getByRole('status');
     async function tryVariants(action:typeof verify, terminal:RegExp, success:RegExp){
+      const failures:string[]=[];
       for(let index=0;;index++){
         if(index>=await variants.count()){
           const more=page.getByRole('button',{name:'More variants',exact:true});
-          if(!await more.count())throw new Error('No Affinity variant passed verification.');
+          if(!await more.count())throw new Error('No Affinity variant passed verification. '+failures.join(' | '));
           await more.click();
         }
         await variants.nth(index).click();
@@ -45,7 +49,9 @@ test('capture → native preview → optimize → verify → apply works without
         await action.click();
         await expect(status).toHaveText(terminal,{timeout:30000});
         expect(await verificationCount()).toBe(before+1);
-        if(success.test(await status.innerText()))return;
+        const message=await status.innerText();
+        if(success.test(message))return;
+        failures.push(message);
         await expect(apply).toBeDisabled();
       }
     }
@@ -55,6 +61,30 @@ test('capture → native preview → optimize → verify → apply works without
     await expect(verify).toBeEnabled();
     await expect(apply).toBeEnabled();
     await expect(page.getByRole('img',{name:'Estimated text preview'})).toHaveCount(1);
+    const estimatedWord=page.getByRole('img',{name:'Estimated text preview'}).locator('[data-word]').first();
+    await expect(estimatedWord).toHaveCSS('font-weight','700');
+    await expect(estimatedWord).toHaveCSS('font-family','Georgia');
+    const blockMode=page.getByRole('button',{name:'Block',exact:true});
+    await blockMode.click();
+    const estimatedBlockHeight=await page.locator('.token-block').first().evaluate(element=>parseFloat(getComputedStyle(element,'::after').height));
+    await sourceToggle.click();
+    const nativeBlock=page.getByRole('img',{name:'Affinity word blocks'});
+    await expect(nativeBlock).toHaveAttribute('data-rendered','true');
+    const nativeBlockHeight=await nativeBlock.evaluate(element=>{
+      const canvas=element as HTMLCanvasElement;
+      const pixels=canvas.getContext('2d')!.getImageData(0,0,canvas.width,canvas.height).data;
+      let first=-1,last=-1;
+      for(let y=0;y<canvas.height;y++){
+        let filled=false;
+        for(let x=0;x<canvas.width;x++)if(pixels[(y*canvas.width+x)*4+3]>127){filled=true;break;}
+        if(filled){if(first<0)first=y;last=y;}
+        else if(first>=0)break;
+      }
+      return (last-first+1)*canvas.getBoundingClientRect().height/canvas.height;
+    });
+    expect(Math.abs(nativeBlockHeight-estimatedBlockHeight)).toBeLessThan(1.5);
+    await sourceToggle.click();
+    await blockMode.click();
     expect(await verificationCount()).toBe(0);
     const previews=await page.evaluate(()=>(window as any).searchPreviews as string[]);
     expect(previews.length).toBeGreaterThan(0);
@@ -72,10 +102,20 @@ test('capture → native preview → optimize → verify → apply works without
     expect(darkFraction).toBeGreaterThan(.005);expect(darkFraction).toBeLessThan(.5);
     await page.screenshot({path:'test-results/affinity-connected.png',fullPage:true});
     const analysis=page.getByRole('button',{name:'Analysis',exact:true});
+    const nativeGeometry=()=>page.locator('.native-paper, .native-paper canvas:not(.word-blocks)').evaluateAll(elements=>
+      elements.map(element=>element.getBoundingClientRect().toJSON()));
+    const originalGeometry=await nativeGeometry();
+    await sourceToggle.click();
+    await expect(canvas).toHaveAttribute('data-rendered','true');
+    expect(await nativeGeometry()).toEqual(originalGeometry);
+    await sourceToggle.click();
+    await expect(canvas).toHaveAttribute('data-rendered','true');
+    expect(await nativeGeometry()).toEqual(originalGeometry);
     await page.getByRole('button',{name:'Block',exact:true}).click();
     await expect(page.getByRole('img',{name:'Affinity-rendered text preview'})).toHaveCount(0);
+    expect(await nativeGeometry()).toEqual(originalGeometry);
     const blocks=page.getByRole('img',{name:'Affinity word blocks'});
-    await expect(blocks).toHaveCount(2);
+    await expect(blocks).toHaveCount(1);
     for(const block of await blocks.all()){
       await expect(block).toHaveAttribute('data-rendered','true');
       expect(await block.evaluate(element=>{
@@ -92,9 +132,11 @@ test('capture → native preview → optimize → verify → apply works without
     }
     await page.screenshot({path:testInfo.outputPath('block.png'),fullPage:true});
     await analysis.click();
-    await expect(page.getByRole('img',{name:'Affinity-rendered text preview'})).toHaveCount(2);
-    await expect(page.locator('.analysis-notes')).toHaveCount(2);
+    await expect(page.getByRole('img',{name:'Affinity-rendered text preview'})).toHaveCount(1);
+    expect(await nativeGeometry()).toEqual(originalGeometry);
+    await expect(page.locator('.analysis-notes')).toHaveCount(1);
     await expect(page.locator('.analysis-marks [data-issue]').first()).toBeAttached();
+    await expect(page.getByRole('region',{name:'Result line metrics'}).getByRole('button').first()).toBeVisible();
     await page.screenshot({path:testInfo.outputPath('analysis.png'),fullPage:true});
     await analysis.click();
     await expect(canvas).toBeVisible();

@@ -1,11 +1,12 @@
 import type {DocumentSnapshot, GeometrySource, LineMeasurement, OptimizerOptions} from '../shared/types';
 import {METRIC_PROFILE, type MetricProfile} from './metric-profile';
 import {analyzeRivers, strandedAtEnd, strandedAtStart, type RiverPoint} from './typography';
+import {advanceRhythm,initialRhythmCosts,rhythmReading,rhythmResidual} from './rhythm';
 
 export const issueCategory = {
   short:'Contour', cut:'Contour', staircase:'Contour', even:'Contour', bulge:'Contour', rhythm:'Contour',
-  ending:'Paragraphs', paragraph:'Paragraphs', punctuation:'Word groups', tip:'Word groups', group:'Word groups',
-  hyphens:'Hyphenation', fragment:'Hyphenation', repeated:'Hyphenation', exposedDivision:'Hyphenation',
+  ending:'Paragraphs', singleWord:'Paragraphs', paragraph:'Paragraphs', punctuation:'Word groups', tip:'Word groups', group:'Word groups',
+  hyphen:'Hyphenation', hyphens:'Hyphenation', fragment:'Hyphenation', repeated:'Hyphenation', exposedDivision:'Hyphenation',
   gap:'Spacing', texture:'Spacing', river:'Spacing',
 } as const;
 export type LayoutIssue = keyof typeof issueCategory;
@@ -33,7 +34,7 @@ export interface LineReport extends Range {
   division:{kind:NonNullable<LineMeasurement['breakKind']>; word:string|null; offset:number|null; before:number|null; after:number|null; streak:number; repeated:boolean};
   spacing:Evidence<{medianEm:number; spreadEm:number; deltaEm:number|null; longestRiver:number}>;
   paragraphSignal:{distanceFromRag:number; nextIndent:number|null; nextGap:number|null}|null;
-  adjustment:{tracking:number; widthScale:number; fontScale:number};
+  adjustment:{tracking:number; widthScale:number};
   findings:string[];
 }
 export interface LayoutReport {
@@ -106,11 +107,9 @@ export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,s
     const paragraph=lines.slice(start,end);
     const finalAt=(i:number)=>lines[i].breakKind==='forced'?false:lines[i].final;
     const eligible=(i:number)=>i>=start&&i<end&&(options.includeFinal||!finalAt(i));
-    const patternCost=(line:LineMeasurement,index:number,short:boolean)=>{
-      const wanted=line.available*(short?1-options.zone:1);
-      return Math.max(0,Math.abs(wanted-line.width)/line.available-options.tolerance)**2;
-    };
-    const autoShort=paragraph.reduce((s,l,i)=>s+(eligible(start+i)?patternCost(l,i,i%2===0)-patternCost(l,i,i%2!==0):0),0)<=0;
+    const rhythm=options.rhythm!=='natural'||options.anchorRhythm
+      ?rhythmReading(paragraph.reduce((costs,line,index)=>advanceRhythm(costs,line,paragraph[index-1],index,options),initialRhythmCosts),options)
+      :undefined;
     let streak=0,flatStart=start,stepStart=start,stepDirection=0,lastEnding='',hyphenStart=-1;
     const run=(issue:'even'|'staircase',first:number,last:number)=>{
       if(last-first<2)return;
@@ -118,7 +117,9 @@ export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,s
       const positions=rows.map(i=>edge(lines[i]));
       const span=Math.max(...positions)-Math.min(...positions);
       for(const row of rows)if(reports[row])reports[row].edge[issue==='even'?'flatRun':'monotonicRun']=rows.length;
-      add(issue,first,edge(lines[first]),edge(lines[first]),{lines:rows.length,spanPt:span}, options.rhythm==='natural'?(issue==='even'?profile.weights.flat:profile.weights.stair)*(rows.length-2):0,'note',rows);
+      const shortEven=issue==='even'&&rows.every(i=>lines[i].width/lines[i].available<=.96);
+      const cost=options.rhythm==='natural'&&!shortEven?(issue==='even'?profile.weights.flat:profile.weights.stair)*(rows.length-2):0;
+      add(issue,first,edge(lines[first]),edge(lines[first]),{lines:rows.length,spanPt:span},cost,'note',rows);
     };
     const countBefore=findings.length;
     for(let i=start;i<end;i++){
@@ -132,7 +133,7 @@ export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,s
       const visibleEnding=actualHyphen?(token.match(/[\p{L}\p{M}]+(?=[-‐‑]?$)/u)?.[0]??'').normalize('NFC').toLowerCase():'';
       const repeated=Boolean(visibleEnding&&lastEnding===visibleEnding);
       lastEnding=visibleEnding;
-      const em=(context.glyphs?.find(g=>g.begin<=Math.max(line.begin,line.end-1)&&g.end>Math.max(line.begin,line.end-1))?.size??0)*line.fontScale;
+      const em=context.glyphs?.find(g=>g.begin<=Math.max(line.begin,line.end-1)&&g.end>Math.max(line.begin,line.end-1))?.size??0;
       const gaps=line.wordGaps;
       const gapValues=gaps?.map(g=>(g.right-g.left)/em);
       const lastGap=gaps?.at(-1);
@@ -160,9 +161,10 @@ export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,s
           :lastGap?{status:'measured',value:width-lastGap.right,source:gapSource}:{status:'unavailable'},gapBefore:tokenGap},
         division:{...kind,streak,repeated},spacing,
         paragraphSignal:final?{distanceFromRag:rg-right,nextIndent:nextStyle?.first??null,nextGap:next&&next.paragraph!==line.paragraph?next.y-line.y:null}:null,
-        adjustment:{tracking:line.tracking,widthScale:line.widthScale,fontScale:line.fontScale},findings:[],
+        adjustment:{tracking:line.tracking,widthScale:line.widthScale},findings:[],
       };
       reports.push(report);
+      if(actualHyphen)add('hyphen',i,right-5,right,{kind:kind.kind,word:kind.word??token},profile.weights.hyphen,'note',[i],'source text');
       if(streak===1)hyphenStart=i;
       if(hyphenStart>=0&&(!streak||i===end-1)){
         const last=streak?i:i-1;
@@ -195,6 +197,8 @@ export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,s
         if(spacing.value.spreadEm>profile.gapSpreadEm||Math.abs(spacing.value.deltaEm??0)>profile.gapSpreadEm)
           add('texture',i,line.x,right,{spreadEm:spacing.value.spreadEm,deltaEm:spacing.value.deltaEm??'unavailable'},profile.weights.gap*Math.max(0,Math.max(spacing.value.spreadEm,Math.abs(spacing.value.deltaEm??0))-profile.gapSpreadEm),'note',[i],gapSource);
       }
+      if(final&&i>start&&tokenLetters>0&&token===line.text.trim())
+        add('singleWord',i,line.x,right,{word:token,fill},0);
       if(final&&nextStyle&&Math.abs(nextStyle.first)<.1&&(style?.after??0)+nextStyle.before<.1&&rg-right<measure*profile.paragraphCue){
         add('paragraph',i,right,Math.max(right,rg),{clearancePt:rg-right,targetPt:measure*profile.paragraphCue},options.avoidShortEndings?profile.weights.paragraph:0);
       }else if(final&&!context.paragraphs&&i>start&&fill<.35) add('ending',i,line.x,right,{fill},0,'note');
@@ -204,13 +208,13 @@ export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,s
         if(cut>0)add('cut',i,right,right+cut*measure,{depthPt:report.edge.cut,excessPt:cut*measure},0);
         if(report.fit.zoneShortfall>measure*Math.max(profile.nearEdge,options.tolerance))
           add('short',i,right,rg,{shortfallPt:report.fit.zoneShortfall},0);
-        if(options.rhythm!=='natural'&&options.strength>0){
-          const index=i-start;
-          const size=options.rhythm==='custom'?options.pattern[index%options.pattern.length]:
-            ((index%2===0)===(options.rhythm==='alternating'?autoShort:options.rhythm==='short-long')?'short':'long');
-          const target=line.available*(size==='short'?1-options.zone:size==='medium'?1-options.zone/2:1);
-          if(Math.abs(target-width)/line.available>Math.max(profile.nearEdge,options.tolerance))
-            add('rhythm',i,right,line.x+target,{targetPt:target,errorPt:width-target},0,'note');
+        if(rhythm&&options.strength>0){
+          const residual=rhythmResidual(line,i>start?prev:undefined,i-start,options,rhythm);
+          const threshold=options.anchorRhythm ? .005 : rhythm==='even'?Math.min(options.tolerance,.005):Math.max(profile.nearEdge,options.tolerance);
+          if(residual&&Math.abs(residual.error)/residual.measure>threshold){
+            add('rhythm',i,right,line.x+residual.target,{targetPt:residual.target,errorPt:residual.error,
+              reference:options.anchorRhythm?'column edge':rhythm==='even'?'even rhythm':'previous line'},0,'note');
+          }
         }
       }
       if(!eligible(i)){run('even',flatStart,i-1);run('staircase',stepStart,i-1);flatStart=stepStart=i+1;stepDirection=0;continue;}
