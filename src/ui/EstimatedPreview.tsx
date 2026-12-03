@@ -6,6 +6,7 @@ import {AnalysisMarks,type ProofOptions} from './PreviewAnalysis';
 import {previewScale,specimenTokens,wordBlockHeightEm} from './specimen';
 import {LineMetricsRail,type LineRailOptions} from './LineMetricsRail';
 import {Flatterzone} from './Flatterzone';
+import {ParagraphLocks,type ParagraphLockControls} from './ParagraphLocks';
 
 type Props = {
   snapshot:DocumentSnapshot;
@@ -18,6 +19,7 @@ type Props = {
   proof:ProofOptions;
   side:string;
   rail?:LineRailOptions;
+  locks?:ParagraphLockControls;
 };
 
 /** Place marks against the same word spans in every view mode. */
@@ -37,7 +39,7 @@ function readPreviewLines(paper:HTMLDivElement,lines:LineMeasurement[]){
 }
 
 
-export function EstimatedPreview({snapshot,lines,options,showBlocks,showAnalysis,onZoneChange,report,proof,side,rail}:Props){
+export function EstimatedPreview({snapshot,lines,options,showBlocks,showAnalysis,onZoneChange,report,proof,side,rail,locks}:Props){
   const {width,height}=snapshot.frame;
   const ref=useRef<HTMLDivElement>(null);
   const [geometry,setGeometry]=useState<LineMeasurement[]>([]);
@@ -59,13 +61,14 @@ export function EstimatedPreview({snapshot,lines,options,showBlocks,showAnalysis
   return <div ref={ref} className="paper" style={{width:width*previewScale,height:height*previewScale,'--word-block-height':wordBlockHeightEm+'em'} as CSSProperties}>
     <div className="estimated-content" role="img" aria-label={showBlocks?'Estimated word blocks':'Estimated text preview'}>
       {lines ? lines.map((line,index)=>
-        <div className="line" key={line.begin} style={{position:'absolute',top:line.y*previewScale,left:line.x*previewScale,
+        <div className="line" data-paragraph={line.paragraph} key={line.begin} style={{position:'absolute',top:line.y*previewScale,left:line.x*previewScale,
           fontSize:runs[index][0]?.parts[0]?.style.fontSize,transform:'scaleX('+line.widthScale+')',transformOrigin:'left',whiteSpace:'pre'}}>
           {renderText(runs[index])}
         </div>
       ) : <div className="sample-text">{renderText(runs[0])}</div>}
       {analysis&&lines&&geometry.length===lines.length&&<AnalysisMarks analysis={analysis} lines={geometry} side={side} proof={proof}/>}
     </div>
+    {locks&&lines&&<ParagraphLocks snapshot={snapshot} lines={lines} controls={locks}/>}
     <LinkedFrames snapshot={snapshot}/>
     {snapshot.frames?snapshot.frames.map(frame=><Flatterzone key={frame.nodeId} paper={ref} zone={options.zone} onChange={onZoneChange} bounds={{top:frame.top*previewScale,width:frame.width*previewScale,height:frame.height*previewScale}}/>):<Flatterzone paper={ref} zone={options.zone} onChange={onZoneChange}/>}
     {rail&&lines&&geometry.length===lines.length&&<LineMetricsRail lines={geometry} text={snapshot.text} report={report} rail={rail}/>}

@@ -13,7 +13,7 @@ function range(min:number,max:number,format:(value:number)=>string){
   return min===max?format(min):format(min)+' to '+format(max);
 }
 
-export function VariantSettings({candidate,snapshot,number}:{candidate:Candidate;snapshot:DocumentSnapshot;number:number}){
+export function VariantSettings({candidate,snapshot,number,hasLocks}:{candidate:Candidate;snapshot:DocumentSnapshot;number:number;hasLocks:boolean}){
   const {options,refinement,scoreBreakdown}=candidate;
   const trackingFit=refinement?.trackingFit;
   const freeHyphens=refinement&&refinement.stage>=2&&refinement.discounts.includes('hyphenation');
@@ -38,6 +38,7 @@ export function VariantSettings({candidate,snapshot,number}:{candidate:Candidate
     :'Off';
   return <section className="variant-settings" aria-label="Variant settings">
     <h3>Variant {number}{refinement?' '+'+'.repeat(refinement.stage):''} settings</h3>
+    {hasLocks&&<p>The permissions below apply to unlocked paragraphs.</p>}
     <dl>
       <div><dt>Hyphenation enabled</dt><dd>{hyphenRule}</dd></div>
       <div><dt>Typography allowed</dt><dd>{allowed.length?allowed.join(' · ')+' · '+(options.perLine?'per line':'per paragraph'):'Captured typography only'}</dd></div>

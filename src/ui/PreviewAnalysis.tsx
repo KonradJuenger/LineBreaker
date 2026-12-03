@@ -1,6 +1,6 @@
 import {useEffect,useState,type PointerEvent} from 'react';
 import {createPortal} from 'react-dom';
-import type {Category, LayoutReport, LayoutIssue, LineFinding, LineReport} from '../core/layout-analysis';
+import type {LayoutReport, LayoutIssue, LineFinding, LineReport} from '../core/layout-analysis';
 import {issueCategory} from '../core/layout-analysis';
 import type {LineMeasurement} from '../shared/types';
 import {previewScale} from './specimen';
@@ -37,17 +37,10 @@ const proofDescriptions:Record<LayoutIssue,string>={
 };
 export type ProofSelection={side:string;id:string;ranges:LineFinding['ranges']};
 export interface ProofOptions {
-  categories:Category[];
-  severity:'all'|LineFinding['severity'];
   selection:ProofSelection|null;
   select:(selection:ProofSelection)=>void;
 }
 export const proofCategories=[...new Set(Object.values(issueCategory))];
-const severityRank={note:0,warning:1,severe:2};
-function shown(finding:LineFinding,proof:ProofOptions){
-  return proof.categories.includes(issueCategory[finding.issue])&&
-    (proof.severity==='all'||severityRank[finding.severity]>=severityRank[proof.severity]);
-}
 function selected(finding:LineFinding,side:string,proof:ProofOptions){
   const selection=proof.selection;
   return !!selection&&(selection.side===side?selection.id===finding.id:
@@ -58,7 +51,7 @@ export function AnalysisMarks({analysis,lines,side,proof,baselineOffset=0,xOffse
   const [hover,setHover]=useState<{id:string;side:string;x:number;y:number}|null>(null);
   const baseline=(index:number)=>baselineOffset+lines[index].y;
   const right=(index:number)=>xOffset+lines[index].x+lines[index].width;
-  const entries=analysis.findings.filter(f=>shown(f,proof));
+  const entries=analysis.findings;
   const hovered=hover?.side===side?entries.find(finding=>finding.id===hover.id):undefined;
   const hoverVisible=Boolean(hovered);
   useEffect(()=>{
@@ -88,7 +81,7 @@ export function AnalysisMarks({analysis,lines,side,proof,baselineOffset=0,xOffse
   }
   return <><svg className="analysis-marks" aria-hidden="true">
     <g transform={'scale('+previewScale+')'}>
-      {proof.categories.includes('Contour')&&[...paragraphs].map(([paragraph,rows])=>{
+      {[...paragraphs].map(([paragraph,rows])=>{
         const points=rows.flatMap(({line})=>{
           const x=right(line),bottom=baseline(line);
           const top=bottom-lines[line].height*.55;
@@ -232,15 +225,15 @@ function ReportMetrics({report}:{report:LayoutReport}){
 }
 
 export function AnalysisNotes({analysis,side,proof}:{analysis:LayoutReport;side:string;proof:ProofOptions}){
-  const findings=analysis.findings.filter(f=>shown(f,proof));
+  const findings=analysis.findings;
   const active=findings.find(f=>selected(f,side,proof));
   const unavailable=analysis.lines.filter(l=>l.spacing.status==='unavailable').length;
   return <section className="analysis-notes" aria-label="Typography findings">
     <div className="proof-list-heading"><h4>{side==='Original'?'Original':'Result'}</h4>
-      <span>{findings.length===analysis.findings.length?findings.length:findings.length+' of '+analysis.findings.length} findings</span>
+      <span>{findings.length} findings</span>
     </div>
     {unavailable>0&&<p>Spacing evidence unavailable on {unavailable} {unavailable===1?'line':'lines'}.</p>}
-    {findings.length===0 ? <p>{analysis.findings.length?'No findings match the filters.':'No issues flagged.'}</p> : <ul>
+    {findings.length===0 ? <p>No issues flagged.</p> : <ul>
       {findings.map(finding=><li key={finding.id} data-issue={finding.issue} data-level={finding.severity}>
         <button type="button" aria-pressed={selected(finding,side,proof)} onClick={()=>{
           proof.select({side,id:finding.id,ranges:finding.ranges});

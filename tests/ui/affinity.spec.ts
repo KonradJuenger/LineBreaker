@@ -32,18 +32,13 @@ test('capture → native preview → optimize → verify → apply works without
     });
     const stages=()=>page.evaluate(()=>(window as any).stages as string[]);
     const verificationCount=async()=>(await stages()).filter(stage=>stage==='Verifying in Affinity…').length;
-    const variants=page.getByRole('group',{name:'Candidates'}).getByRole('button',{name:/^Variant /});
+    const variants=page.getByRole('table',{name:'Variants by allowed changes'}).getByRole('button',{name:/, cost /});
     const apply=page.getByRole('button',{name:'Apply in Affinity',exact:true});
     const verify=page.getByRole('button',{name:'Verify in Affinity',exact:true});
     const status=page.getByRole('status');
     async function tryVariants(action:typeof verify, terminal:RegExp, success:RegExp){
       const failures:string[]=[];
-      for(let index=0;;index++){
-        if(index>=await variants.count()){
-          const more=page.getByRole('button',{name:'More variants',exact:true});
-          if(!await more.count())throw new Error('No Affinity variant passed verification. '+failures.join(' | '));
-          await more.click();
-        }
+      for(let index=0;index<await variants.count();index++){
         await variants.nth(index).click();
         const before=await verificationCount();
         await action.click();
@@ -54,6 +49,7 @@ test('capture → native preview → optimize → verify → apply works without
         failures.push(message);
         await expect(apply).toBeDisabled();
       }
+      throw new Error('No Affinity variant passed verification. '+failures.join(' | '));
     }
     await page.getByRole('button',{name:'Optimize paragraph',exact:true}).click();
     await expect(status).toContainText('estimated candidates',{timeout:60000});
@@ -90,7 +86,7 @@ test('capture → native preview → optimize → verify → apply works without
     expect(previews.length).toBeGreaterThan(0);
     expect(previews.every(preview=>preview==='estimated')).toBe(true);
     await tryVariants(verify,/Variant verified|Try another variant/,/^Variant verified$/);
-    await expect(variants.filter({hasText:'Verified'})).toHaveCount(1);
+    await expect(page.locator('.preview-facts [data-state=verified]')).toBeVisible();
     expect(await page.getByRole('alert').allTextContents()).toEqual([]);
     const canvas=page.getByRole('img',{name:'Affinity-rendered text preview'}).first();
     await expect(canvas).toHaveAttribute('data-rendered','true');
@@ -140,9 +136,14 @@ test('capture → native preview → optimize → verify → apply works without
     await page.screenshot({path:testInfo.outputPath('analysis.png'),fullPage:true});
     await analysis.click();
     await expect(canvas).toBeVisible();
+    const lock=page.getByRole('button',{name:'Lock paragraph 1',exact:true});
+    await lock.click();
+    await expect(lock).toHaveAttribute('aria-pressed','true');
+    await expect(canvas).toHaveAttribute('data-rendered','true');
     const checked=await verificationCount();
     await apply.click();
     await expect(status).toContainText('Applied',{timeout:30000});
+    await expect(lock).toHaveCount(0);
     expect(await verificationCount()).toBe(checked);
     await expect(page.getByLabel('Rhythm',{exact:true})).toBeEnabled();
     await expect(page.getByRole('button',{name:'Optimize paragraph',exact:true})).toBeEnabled();
@@ -152,16 +153,12 @@ test('capture → native preview → optimize → verify → apply works without
     expect(await verificationCount()).toBe(checked);
     await tryVariants(apply,/Applied|Try another variant/,/^Applied/);
     expect(external).toEqual([]);
+    await page.locator('.source-menu summary').click();
     await page.getByRole('button',{name:'Reset line breaks',exact:true}).click();
     await expect(page.getByRole('status')).toContainText('Line breaks reset',{timeout:30000});
     await expect(page.getByRole('button',{name:'Optimize paragraph',exact:true})).toBeEnabled();
-    await expect(page.getByRole('group',{name:'Candidates'}).getByRole('button')).toHaveCount(0);
+    await expect(variants).toHaveCount(0);
     await page.screenshot({path:'test-results/line-breaks-reset.png',fullPage:true});
-    await page.getByRole('button',{name:'Reset settings',exact:true}).click();
-    await expect(page.getByLabel('Rhythm',{exact:true})).toHaveValue('natural');
-    await page.getByText('Hyphenation',{exact:true}).click();
-    await expect(page.getByLabel('Language',{exact:true})).toHaveValue('auto');
-    await expect(page.getByLabel('Language',{exact:true}).locator('option:checked')).toContainText('English');
     await control.execute(fixtureSource,{undo:documentId});
     await control.execute(fixtureSource,{undo:documentId});
     await control.execute(fixtureSource,{undo:documentId});

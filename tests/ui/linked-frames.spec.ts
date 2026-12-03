@@ -1,7 +1,7 @@
 import {test,expect,_electron as electron} from '@playwright/test';
 import type {DocumentSnapshot,LineMeasurement} from '../../src/shared/types';
 
-test('shows separate linked boxes at their own widths and exposes the flow option in both modes',async({},testInfo)=>{
+test('shows separate linked boxes at their own widths and exposes the flow option above the variants',async({},testInfo)=>{
   const env=Object.fromEntries(Object.entries(process.env).filter((entry):entry is[string,string]=>entry[1]!==undefined&&entry[0]!=='ELECTRON_RUN_AS_NODE'&&entry[0]!=='FLATTERWERK_DEV_URL'));
   env.LINE_BREAKER_USER_DATA=testInfo.outputPath('profile');
   const app=await electron.launch({args:['.'],env});
@@ -26,10 +26,9 @@ test('shows separate linked boxes at their own widths and exposes the flow optio
     expect(b!.width/a!.width).toBeCloseTo(2/3);
     expect(b!.y).toBeGreaterThan(a!.y+a!.height);
     await expect(page.getByText(second,{exact:true})).toBeVisible();
-    const flow=page.getByLabel('Allow text to move between linked frames',{exact:true});
+    const flow=page.getByRole('group',{name:'Search settings'}).getByLabel('Allow text to move between linked frames',{exact:true});
     await expect(flow).not.toBeChecked();
     await flow.check();
-    await page.getByRole('button',{name:'Implicit',exact:true}).click();
     await expect(flow).toBeChecked();
     await expect(page.getByRole('slider',{name:'Flatterzone in preview',exact:true})).toHaveCount(2);
     await page.screenshot({path:testInfo.outputPath('linked-frames.png')});

@@ -2,25 +2,25 @@
 
 Find better line breaks for ragged-right text in Affinity.
 
-Line Breaker is a desktop tool for shaping **Flattersatz**: left-aligned text with an uneven right edge. Choose a natural rhythm or a deliberate alternation of short and long lines, set typography limits, and compare layouts checked by Affinity's own text engine.
+Line Breaker is a desktop tool for shaping **Flattersatz**: left-aligned text with an uneven right edge. Choose a rhythm, compare layouts across typography limits, and check the result with Affinity's own text engine.
 
 The optimizer runs locally. It uses **MCP for communication** and **Affinity's JavaScript SDK for document operations**. No AI model, API key, AI subscription, Codex or Claude installation is required.
 
-![Line Breaker showing a verified alternating layout beside the original, with search counters and a line-length graph](docs/images/line-breaker.png)
+![Line Breaker showing the variant grid, line metrics, and a locked paragraph with Analysis marks](docs/images/line-breaker.png)
 
 **Status:** under active development. Currently supports Windows and targets Affinity 3.3.3 with scripting and MCP enabled.
 
 ## Features
 
 - **Flexible rhythm:** natural, automatic alternating, short–long, long–short and repeating custom patterns. Automatic alternation chooses the better starting direction for each paragraph.
-- **Two search modes:** Explicit searches within your rules. Implicit keeps your rhythm and Flatterzone and tries combinations of composition controls, then shows which settings and adjustments each result used.
+- **Automatic search:** the solver keeps your rhythm and Flatterzone while trying combinations of composition controls. The grid shows which changes each row allows.
 - **Flatterzone controls:** adjust the depth of the ragged edge in percent or millimeters. Nearby breaks incur a small cost. One deep setback can cost more than several slight misses of the same combined depth.
-- **Breaks first:** the defaults preserve captured typography. Enable tracking and horizontal glyph scaling independently to compare adjusted variants with the best feasible break-only setting.
-- **Hyphenation controls:** offline German and English patterns, automatic language detection, manual overrides and word exceptions. The solver favors approved divisions and fragments of at least four letters. Consecutive and repeated hyphen endings cost more.
-- **Paragraph quality:** multiline paragraphs must end with at least two words. The solver checks visual paragraph cues, protects common word groups such as numbers with units, and weighs rivers of aligned word spaces. The Lines panel shows the estimated river count for each result.
+- **Breaks first:** compare the break-only row with layouts that also allow hyphenation, tracking, and glyph scaling.
+- **Hyphenation:** offline German and English patterns, automatic language detection, and a per-paragraph hyphen limit. Consecutive and repeated hyphen endings cost more.
+- **Paragraph quality:** multiline paragraphs must end with at least two words. The solver checks visual paragraph cues, protects common word groups such as numbers with units, and weighs rivers of aligned word spaces. Variant details show the estimated river count.
 - **Distinct variants:** compare layouts with different line breaks. Tight constraints can leave fewer results to compare.
 - **Live feedback:** an activity indicator, live counters, and previews of promising layouts as the search progresses. The line-length graph shows how each line fits the Flatterzone.
-- **Reusable settings:** save named presets, reset earlier line breaks and apply changes as a single undoable action.
+- **Paragraph locks:** keep a result paragraph's line breaks and typography as you compare alternatives or search again.
 
 ## Requirements
 
@@ -47,49 +47,45 @@ Launching again restores the existing window. Search settings survive reloads an
 1. Enable Affinity's MCP server in **Settings**, allow the required desktop file access, and restart Affinity.
 2. Select one left-aligned rectangular text frame (or any frame in a supported linked chain). Selecting text within the frame limits optimization to its containing paragraphs.
 3. Click **Capture selection** in Line Breaker. The app reads the text, formatting and frame geometry, then checks that a temporary frame reproduces the original layout.
-4. Choose **Explicit** or **Implicit**, then set the rhythm and Flatterzone. In Explicit, set any additional rules and typography limits. Click **Optimize paragraph**.
-5. Compare the estimated variants. Click **Verify in Affinity** for a native preview of the selected variant, or click **Apply in Affinity** to verify and apply it in one step.
+4. Set the rhythm and Flatterzone, then click **Optimize paragraph**.
+5. Choose a layout from the grid on the left. Hover over a paragraph in the Result preview and click to lock its composition. Click it again to unlock. Choose **Verify in Affinity** for a native preview or **Apply in Affinity** to verify and apply in one step.
 6. Adjust the settings and search again. Apply refreshes the captured paragraph automatically.
 
 Each Apply is one undoable action in Affinity. Use **Example text** to try the controls on a deliberately rough three-paragraph layout. Its uneven rag, split number and unit, and one-word endings are visible in Original before searching.
 
 ### Reset an earlier optimization
 
-Capture the frame and click **Reset line breaks**, including after closing and reopening the app. It removes forced line breaks, discretionary hyphens and no-break restrictions in the captured paragraphs, allowing the text to reflow.
+Capture the frame and choose **More → Reset line breaks**, including after closing and reopening the app. It removes forced line breaks, discretionary hyphens and no-break restrictions in the captured paragraphs, allowing the text to reflow.
 
 Paragraph breaks, ordinary hyphens and current typography are preserved. Reset is one undoable action. Use Affinity Undo to reverse all changes from an Apply.
 
 ### Search settings and progress
 
-Implicit shows eight rows with the same rhythm, Flatterzone, and scoring rules. **Hyphens per paragraph** switches the hyphenation rows between 1, 2, 3, and Unlimited discretionary divisions per paragraph. Optimize prepares all four budgets and their refinement stages. The rows without hyphenation stay visible for comparison. Glyph scaling follows tracking and starts when tracking reaches the limit in the same direction. Select a variant to see its actual counts by paragraph, typography adjustments, and cost breakdown.
-
-Each typography setting is tried with hyphenation off, with up to two divisions per paragraph and none on consecutive lines, and without a hard hyphenation cap. Every division still adds to the score.
+The variant grid shows eight rows with the same rhythm, Flatterzone, and scoring rules. **Hyphens per paragraph** switches the hyphenation rows between 1, 2, 3, and Unlimited discretionary divisions per paragraph. Optimize prepares all four budgets and their refinement stages. The rows without hyphenation stay visible for comparison. Glyph scaling follows tracking and starts when tracking reaches the limit in the same direction. Open the variant details below the grid to see hyphen counts, typography adjustments, and the cost breakdown.
 
 The activity indicator stays visible during search and verification. During search, the preview rotates through up to four of the lowest-cost complete layouts with Analysis visible, at up to eight updates per second. **Pause preview** freezes the displayed layout for inspection while the solver continues. The final result restores your selected preview mode.
 
 Optimize prepares the original layouts and all available refinement stages. The button next to each score cycles through **+**, **++**, and **+++**. **+** halves optional costs. **++** makes clean hyphens free, bars consecutive hyphenated lines, and reduces the other optional costs to one sixth. Line breaks only uses the discounts on line count. **+++** uses the **++** breaks and fine-tunes tracking by up to 6 thousandths of an em. Select the score to return to the original variant.
 
-Explicit line breaks are optional and off by default. You can also preserve the line count or include the final line in the rhythm. Word spacing and frame geometry are preserved.
-
-Open **Line breaks** to set ranking preferences for rivers, unindented paragraph breaks, and punctuation independently. The Lines panel shows the estimated river count when gap evidence is available. The hyphenation controls offer an optional cap on consecutive hyphens. The default uses a soft penalty.
+Locked paragraphs retain their line breaks and typography, and can move vertically when earlier paragraphs grow or shrink. The grid disables combinations that overflow or require a locked paragraph to fit a different linked frame. Capture, reset, and apply start a new set of results and clear the locks.
 
 Use the **Original / Result** toggle above the text to switch sources in the same frame. **Text**, **Block**, and **Analysis** sit beside it. **Block** replaces words with solid black boxes, leaving the spacing and line breaks visible. Word box dimensions in Affinity-rendered previews are approximate.
 
 Move the pointer over either preview to reveal the Flatterzone, then drag its inner edge. The guide hides after 1.5 seconds of inactivity. Changing the zone leaves the current composition in place until the next search.
 
-**Analysis** shows contour, breaks, spacing, and paragraph cues for the displayed text, with counts comparing the original and selected result. All overlays open together, and every hyphenated break is marked and carries a cost. Hover a callout for an explanation. The sidebar starts collapsed and opens when you select a finding or line. **Line metrics** shows a hideable strip beside either source. Its translucent labels flag applied tracking or scaling, hyphenated breaks, and Flatterzone shortfalls.
+**Analysis** shows all finding categories and severities for the displayed text, with counts comparing the original and selected result. Every hyphenated break is marked and carries a cost. Hover a callout for an explanation. The finding index and line inspector sit below the preview. **Line metrics** shows a hideable strip beside either source. Its translucent labels flag applied tracking or scaling, hyphenated breaks, and Flatterzone shortfalls.
 
-A selected pattern puts the strongest weight on how closely endings reach their targets. A long line aims for the outer edge, a short line for the inner edge, and a medium line for the midpoint. The solver also compares the steps between neighboring lines. A steady inset edge can win when the pattern would fit poorly. **Anchor rhythm to column edges** gives fixed targets more weight and turns off that fallback. With Natural rhythm, anchoring favors the outer edge and the default judges the contour without a fixed pattern.
+A selected pattern puts the strongest weight on how closely endings reach their targets. A long line aims for the outer edge, a short line for the inner edge, and a medium line for the midpoint. The solver also compares the steps between neighboring lines. A steady inset edge can win when the pattern would fit poorly. Natural rhythm judges the contour without a fixed pattern.
 
 A clean hyphen costs 0.12 points. It can earn that cost back through a closer fit. Short fragments and successive or repeated divisions cost more. A pair with one intervening line also costs more as that line recedes inside its neighbors. This penalty includes visible literal hyphens and stays active in every refinement stage. Small tracking and width changes cost relatively little, and stronger changes get progressively more expensive.
 
-**Fine-fit tracking and scaling** calculates per-line values within the enabled bounds and considers combinations when one adjustment falls short. Paragraph-wide adjustments use shared samples. The optimizer weighs the improved fit against the typography changes and verifies native results in Affinity on demand. On wider lines, breaks after punctuation get a small preference when they compete with similarly good breaks. [TypeSCHOOL on Flattersatz](https://typeschool.de/typografie-flattersatz-soll-flattern/)
+Rows that allow tracking or glyph scaling consider per-line values within their bounds. The optimizer weighs the improved fit against the typography changes and verifies native results in Affinity on demand. On wider lines, breaks after punctuation get a small preference when they compete with similarly good breaks. [TypeSCHOOL on Flattersatz](https://typeschool.de/typografie-flattersatz-soll-flattern/)
 
 A space river is a track of aligned spaces across three or more lines. The optimizer estimates the position of internal word spaces on shortlisted layouts and penalizes connected tracks, with a larger penalty for longer rivers. After verification, the estimates are fitted to Affinity's measured line positions and widths. [Finding Paths and Damming Rivers](https://report-hub.scs.carleton.ca/thesisPage/12/)
 
 ## How verification works
 
-HarfBuzz measures text from local font files. The search reuses feasible line measurements across passes, analyzes the shortlist, and tries local reflows around prominent findings. Paragraph endings are evaluated in context. A short last line can make a flush paragraph start clearer. **More variants** reveals additional layouts when the search finds them.
+HarfBuzz measures text from local font files. The search analyzes shortlisted layouts and ranks them in the grid. Paragraph endings are evaluated in context. A short last line can make a flush paragraph start clearer.
 
 Verify and Apply check only the selected variant in a temporary Affinity document. PDF.js reads the resulting line boundaries and widths and renders the native preview with embedded fonts. A successful check is reused when applying a verified variant. If Affinity wraps the text differently, the rejected estimate stays available for comparison and you can try another variant.
 
@@ -102,7 +98,7 @@ After Apply, the app checks that the result preserves verified line boundaries, 
 - Dynamic filler text must be expanded to editable text in Affinity before capture; see [Affinity's filler text help](https://www.affinity.studio/help/text-filler-text/).
 - Existing text overflow must be resolved before capture. Exact font matching is required; fonts are not silently substituted.
 - Page and column widows and orphans depend on where text flows between pages or columns. Line Breaker works within a frame, so those rules belong to Affinity's pagination controls. [Hurenkind und Schusterjunge](https://de.wikipedia.org/wiki/Hurenkind_und_Schusterjunge)
-- Language detection supports German and English. Uncertain detection falls back to US English, identified in the language selector. Use manual overrides and word exceptions where appropriate.
+- Language detection supports German and English. Uncertain detection falls back to US English. Variant details show the language used.
 - Long paragraphs and broad typography ranges increase search time. Search is heuristic and does not guarantee a globally optimal layout or linguistically correct hyphenation.
 
 ## Development
@@ -153,12 +149,12 @@ The app uses Electron, React, TypeScript, Vite, HarfBuzz, Hyphenopoly, fontkit a
 
 | Problem | Try |
 | --- | --- |
-| Affinity disconnected | Enable MCP, restart Affinity, then use **Affinity → Reconnect** in Line Breaker. |
+| Affinity disconnected | Enable MCP, restart Affinity, then choose **More → Reconnect to Affinity** in Line Breaker. |
 | Font file required | Use **Add font file** to select the exact font used in the document. |
 | Expand filler text | In Affinity, choose **Text → Expand → Expand Field**, then capture the frame again. |
 | Document changed | Capture the selection again before searching or applying. |
-| No verified candidate fits | Widen allowed typography limits or enable explicit line breaks. |
-| Search takes a long time | Check the activity counters. Narrow typography ranges, optimize fewer paragraphs, or use **Cancel search** to adjust settings. |
+| No verified candidate fits | Try a variant from a row with wider limits. |
+| Search takes a long time | Check the activity counters. Optimize fewer paragraphs or use **Cancel search** to adjust settings. |
 
 ## Local data
 

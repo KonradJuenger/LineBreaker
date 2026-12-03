@@ -7,6 +7,7 @@ import {AnalysisMarks,type ProofOptions} from './PreviewAnalysis';
 import {previewScale,wordBlockHeightEm} from './specimen';
 import {LineMetricsRail,type LineRailOptions} from './LineMetricsRail';
 import {Flatterzone} from './Flatterzone';
+import {ParagraphLocks,type ParagraphLockControls} from './ParagraphLocks';
 
 type Props = {
   file:string;
@@ -20,9 +21,10 @@ type Props = {
   proof:ProofOptions;
   side:string;
   rail?:LineRailOptions;
+  locks?:ParagraphLockControls;
 };
 
-export function PdfPreview({file,snapshot,lines,options,showBlocks,showAnalysis,onZoneChange,report,proof,side,rail}:Props) {
+export function PdfPreview({file,snapshot,lines,options,showBlocks,showAnalysis,onZoneChange,report,proof,side,rail,locks}:Props) {
   const {width,height}=snapshot.frame;
   const ref=useRef<HTMLCanvasElement>(null);
   const blocks=useRef<HTMLCanvasElement>(null);
@@ -97,6 +99,7 @@ export function PdfPreview({file,snapshot,lines,options,showBlocks,showAnalysis,
       <canvas ref={ref} aria-label="Affinity-rendered text preview" role="img" style={{visibility:showBlocks?'hidden':undefined}}/>
       <canvas ref={blocks} className="word-blocks" role="img" aria-label="Affinity word blocks" hidden={!showBlocks}/>
       {ready&&analysis&&lines&&<AnalysisMarks analysis={analysis} lines={lines} baselineOffset={ready.baseline} xOffset={ready.xOffset} side={side} proof={proof}/>}
+      {locks&&lines&&geometry?.file===file&&<ParagraphLocks snapshot={snapshot} lines={lines} controls={locks} baseline={geometry.baseline}/>}
       <LinkedFrames snapshot={snapshot}/>
       {snapshot.frames?snapshot.frames.map(frame=><Flatterzone key={frame.nodeId} paper={paper} zone={options.zone} onChange={onZoneChange} bounds={{top:frame.top*previewScale,width:frame.width*previewScale,height:frame.height*previewScale}}/>):<Flatterzone paper={paper} zone={options.zone} onChange={onZoneChange}/>}
       {rail&&lines&&geometry?.file===file&&<LineMetricsRail lines={lines} text={snapshot.text} report={report} rail={rail} baseline={geometry.baseline}/>}

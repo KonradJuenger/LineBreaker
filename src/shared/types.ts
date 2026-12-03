@@ -68,7 +68,7 @@ export interface Candidate {
   status: 'estimated' | 'verified' | 'rejected'; reason?: string; pdf?: string;
   options: OptimizerOptions;
 }
-export interface OptimizationResult {candidates:Candidate[];refinements:Candidate[]}
+export interface OptimizationResult {candidates:Candidate[];refinements:Candidate[];unavailable?:string[];lockedParagraphs?:number[]}
 export interface ApplyPatch {
   snapshotId: string; fingerprint: string; candidate: Candidate;
 }
@@ -83,7 +83,8 @@ export interface DesktopAPI {
   connect(): Promise<SessionState>;
   capture(): Promise<DocumentSnapshot>;
   demo(): Promise<DocumentSnapshot>;
-  optimize(options: OptimizerOptions, mode?: SearchMode): Promise<OptimizationResult>;
+  optimize(options: OptimizerOptions): Promise<OptimizationResult>;
+  toggleParagraphLock(candidateId:string, paragraph:number):Promise<OptimizationResult>;
   cancel(): Promise<void>;
   verify(candidateId: string): Promise<Candidate>;
   apply(candidateId: string): Promise<ApplyResult | ApplyRejected>;

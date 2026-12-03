@@ -14,34 +14,38 @@ export function VariantStageButton({label,stage,busy,choose,available}:{label:st
     aria-label={'Refine '+label} aria-description={title} title={title} onClick={()=>choose(next)}>{'+'.repeat(stage??1)}</button>;
 }
 
-export function ImplicitVariants({rows,candidates,selected,stage,busy,choose,refine,stagesFor}:{
+export function ImplicitVariants({rows,candidates,selected,stage,busy,unavailable,choose,refine,stagesFor}:{
   rows:VariantRow[];
   candidates:Candidate[];
   selected:number;
   stage?:RefinementStage;
   busy:boolean;
+  unavailable:ReadonlySet<string>;
   choose:(index:number)=>void;
   refine:(index:number,stage:RefinementStage)=>void;
   stagesFor:(index:number)=>RefinementStage[];
 }){
-  const scores=rows.flatMap(row=>row.indices.map(index=>candidates[index].score));
+  const scores=rows.flatMap(row=>row.indices.flatMap(index=>unavailable.has(candidates[index].id)?[]:[candidates[index].score]));
   const lowest=Math.min(...scores),span=Math.max(...scores)-lowest;
   return <table className="variant-grid" aria-label="Variants by allowed changes">
-    <thead><tr>{headings.map(heading=><th key={heading} scope="col">{heading}</th>)}</tr></thead>
+    <thead><tr><th scope="col">Allowed changes</th>{headings.map((heading,index)=><th key={heading} scope="col">
+      {index===0?<><span className="rank-label">Lowest cost</span><span className="rank-short">1st</span></>:heading}
+    </th>)}</tr></thead>
     {rows.map(row=><tbody key={row.key}>
-      <tr><th scope="rowgroup" colSpan={columns.length}>{row.name}{row.wider&&<small>Wider limits</small>}</th></tr>
-      <tr>{columns.map(position=>{
+      <tr><th scope="row">{row.name}{row.wider&&<small>Wider limits</small>}</th>{columns.map(position=>{
         const index=row.indices[position];
         const variant=candidates[index];
-        if(!variant)return <td key={position} className="variant-empty">—</td>;
-        const rank=span>1e-9?(variant.score-lowest)/span:0;
-        const color='oklch(60% .19 '+(202+130*rank)+')';
+        if(!variant)return <td key={position}><span className="variant-empty">—</span></td>;
+        const blocked=unavailable.has(variant.id);
+        const rank=!blocked&&span>1e-9?(variant.score-lowest)/span:0;
+        const color='hsl('+(190+125*rank)+' 100% 50%)';
         const style={'--variant-score-color':color} as CSSProperties;
         const label=row.name+(row.wider?' with wider limits':'')+', variant '+(position+1);
         return <td key={position}><div className="variant-split" style={style}>
-          <button type="button" disabled={busy} aria-pressed={selected===index&&!stage}
-            aria-label={label+', cost '+variant.score.toFixed(2)} onClick={()=>choose(index)}>
-            <span className="variant-score">{variant.score.toFixed(2)}</span>
+          <button type="button" disabled={busy||blocked} aria-pressed={selected===index&&!stage}
+            title={blocked?'This layout does not fit with the locked paragraphs':undefined}
+            aria-label={label+(blocked?', unavailable with locked paragraphs':', cost '+variant.score.toFixed(2))} onClick={()=>choose(index)}>
+            <span className="variant-score">{blocked?'—':variant.score.toFixed(2)}</span>
           </button>
           <VariantStageButton label={label} stage={selected===index?stage:undefined} busy={busy} choose={stage=>refine(index,stage)} available={stagesFor(index)}/>
         </div></td>;
