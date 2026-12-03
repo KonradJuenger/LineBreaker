@@ -1,5 +1,5 @@
 import type {DocumentSnapshot,LineMeasurement,OptimizerOptions} from '../shared/types';
-import {target,type RhythmReading} from './rhythm';
+import {rhythmLineCost,target,type RhythmReading} from './rhythm';
 import type {Measure} from './search';
 
 export const refinementTrackingLimit=6;
@@ -59,7 +59,7 @@ export function refineTracking(lines:LineMeasurement[],options:OptimizerOptions,
       measure(line.begin,line.end,line.hyphen,line));
     let min=edge,max=edge;
     const {enabled,min:allowedMin,max:allowedMax}=options.tracking;
-    if(slope>1e-9&&(!enabled||(line.tracking>=allowedMin&&line.tracking<=allowedMax))){
+    if(line.widthScale===1&&slope>1e-9&&(!enabled||(line.tracking>=allowedMin&&line.tracking<=allowedMax))){
       const limit=refinementTrackingLimit;
       const lower=Math.max(enabled?allowedMin:-Infinity,Math.min(-limit,line.tracking),line.tracking-limit);
       const upper=Math.min(enabled?allowedMax:Infinity,Math.max(limit,line.tracking),line.tracking+limit);
@@ -94,8 +94,14 @@ export function refineTracking(lines:LineMeasurement[],options:OptimizerOptions,
     const evenFit=even===undefined?undefined:fitEdges(rows,()=>even);
     let best=evenFit;
     if(options.rhythm!=='natural'){
-      const pattern=patternedFit(rows,phases.get(rows[0].line.paragraph)??'pattern');
-      best=evenFit&&evenFit.error+epsilon**2<pattern.error?evenFit:pattern;
+      const phase=phases.get(rows[0].line.paragraph)??'pattern';
+      const pattern=patternedFit(rows,phase);
+      const rhythmCost=(edges:number[],reading:RhythmReading)=>{
+        const adjusted=rows.map(({line},i)=>({...line,width:edges[i]-line.x}));
+        return adjusted.reduce((total,row,i)=>total+rhythmLineCost(row,adjusted[i-1],rows[i].position,options,reading),0);
+      };
+      best=evenFit&&!options.anchorRhythm&&pattern.error>epsilon**2&&
+        rhythmCost(evenFit.edges,'even')<rhythmCost(pattern.edges,phase)?evenFit:pattern;
       evenFallback||=best===evenFit;
     }
     if(!best)continue;

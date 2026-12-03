@@ -1,20 +1,32 @@
 import {DEFAULTS} from '../shared/options';
 import type {Candidate, DocumentSnapshot, OptimizerOptions} from '../shared/types';
 import {layoutKey} from './diversity';
+import {paragraphHyphenCounts} from './typography';
+import {scalingAllowed} from './width-fit';
 
 type Intent=Pick<OptimizerOptions,'rhythm'|'zone'|'pattern'|'allowFrameReflow'>;
 type Scope=DocumentSnapshot['selection'];
 const typographyAxes=['tracking','widthScale'] as const;
 export const IMPLICIT_VARIANTS_PER_GROUP=4;
+export const IMPLICIT_HYPHEN_BUDGETS=[1,2,3,undefined] as const;
+export type ImplicitHyphenBudget=typeof IMPLICIT_HYPHEN_BUDGETS[number];
+
+export function showsHyphenBudget(options:OptimizerOptions,budget:ImplicitHyphenBudget){
+  return !options.hyphenate||options.maxHyphensPerParagraph===budget;
+}
 
 export function implicitGroup(options:OptimizerOptions){
   const permissions=[options.hyphenate,...typographyAxes.map(axis=>options[axis].enabled)];
   const names=['Hyphenation','Tracking','Glyph width'].filter((_,index)=>permissions[index]);
   const wider=(options.tracking.enabled&&(options.tracking.min< -6||options.tracking.max>6))
     ||(options.widthScale.enabled&&(options.widthScale.min<.99||options.widthScale.max>1.01));
-  const key=permissions.map(allowed=>allowed?'1':'0').join('')+(wider?'-wide':'');
+  const permissionKey=permissions.map(allowed=>allowed?'1':'0').join('')+(wider?'-wide':'');
+  const key=options.hyphenate?`${permissionKey}/${options.maxHyphensPerParagraph??'unlimited'}`:permissionKey;
   return {
     key,
+    permissionKey,
+    hyphenate:options.hyphenate,
+    hyphenBudget:options.maxHyphensPerParagraph,
     name:names.length?names.join(' + '):'Line breaks only',
     order:Number(wider)*100+names.length*10+permissions.reduce((sum,allowed,index)=>sum+(allowed?1<<index:0),0),
     wider,
@@ -26,77 +38,45 @@ export function implicitReferenceOptions(intent:Intent):OptimizerOptions{
   return {...structuredClone(DEFAULTS),rhythm:intent.rhythm,zone:intent.zone,pattern:[...intent.pattern],allowFrameReflow:intent.allowFrameReflow??false};
 }
 
-export function implicitSettings(intent:Intent,hasOriginal:boolean):OptimizerOptions[]{
+export function implicitSettings(intent:Intent):OptimizerOptions[]{
   const base=implicitReferenceOptions(intent);
-  const guards:Partial<OptimizerOptions>[]=[
-    {avoidRivers:false}, {avoidShortEndings:false}, {preferPunctuation:false},
-    {includeFinal:true}, ...(hasOriginal?[{preserveLineCount:true}]:[]),
-  ];
-  const noHyphenation={hyphenate:false};
-  const limitedHyphenation={minPrefix:4,minSuffix:4,maxHyphens:1,maxHyphensPerParagraph:2};
-  const hyphenationPasses=[noHyphenation,limitedHyphenation,{}];
   const tracking={enabled:true,min:-6,max:6};
   const typography={tracking,widthScale:{enabled:true,min:.99,max:1.01}};
-  const permissionSets=Array.from({length:4},(_,mask)=>{
-    const allowed={...base};
-    typographyAxes.forEach((axis,index)=>{if(mask&(1<<index))allowed[axis]=typography[axis];});
-    return allowed;
-  });
-  const permissions=permissionSets.flatMap(settings=>hyphenationPasses.map(pass=>({...settings,...pass})));
-  const refinements=permissionSets.flatMap((settings,index)=>[
-    {...settings,...(index%2===0?{minPrefix:5,minSuffix:5}:limitedHyphenation)},
-    {...settings,...noHyphenation},
-  ]).map((settings,index)=>{
-    const guard=guards[index%guards.length];
-    return {...settings,...guard,
-      anchorRhythm:index%2===1,includeFinal:index===3||Boolean(guard.includeFinal),
-      tolerance:index%2===0 ? .035 : .012,strength:index%4===0 ? .72 : 1,
-      perLine:index!==2&&index!==4,fitTypography:index!==6};
-  });
-  const edgeFits=permissionSets.slice(1).map(settings=>({...settings,anchorRhythm:true}));
-  const wide={...permissionSets[3],tracking:{enabled:true,min:-10,max:10},widthScale:{enabled:true,min:.98,max:1.02}};
-  return [...permissions,...refinements,...edgeFits,...hyphenationPasses.map(pass=>({...wide,...pass})),
-    {...wide,...noHyphenation,anchorRhythm:true},{...wide,anchorRhythm:true}];
-}
-
-function composition(candidate:Candidate,scope:Scope){
-  return candidate.lines.filter(line=>line.begin>=scope.begin&&line.begin<scope.end)
-    .map(line=>[line.end,line.hyphen,line.tracking,line.widthScale].join(':')).join(',');
+  const permissionSets=[base,{...base,tracking},{...base,...typography}];
+  const wide={...base,tracking:{...DEFAULTS.tracking,enabled:true},widthScale:{...DEFAULTS.widthScale,enabled:true}};
+  return [...permissionSets,wide].flatMap(settings=>[
+    {...settings,hyphenate:false},
+    ...IMPLICIT_HYPHEN_BUDGETS.map(maxHyphensPerParagraph=>({...settings,maxHyphensPerParagraph})),
+  ]);
 }
 
 export function selectImplicitCandidates(candidates:Candidate[],limit:number,scope:Scope):Candidate[]{
   const sorted=[...candidates].sort((a,b)=>a.score-b.score||a.changes-b.changes);
   const layouts=new Set<string>(),selected:Candidate[]=[];
-  const collect=(entries:Candidate[],newPassOnly:boolean)=>{
-    for(const entry of entries){
-      if(selected.length>=limit)break;
-      const key=layoutKey(entry,scope);
-      if(layouts.has(key)||newPassOnly&&selected.some(other=>other.searchPass===entry.searchPass))continue;
-      layouts.add(key);selected.push(entry);
-    }
-  };
-  collect(sorted,true);
-  collect(sorted,false);
-  if(selected.length<limit){
-    const seen=new Set(selected.map(candidate=>composition(candidate,scope)));
-    for(const entry of sorted){
-      if(selected.length>=limit)break;
-      const key=composition(entry,scope);
-      if(seen.has(key))continue;
-      seen.add(key);selected.push(entry);
-    }
+  for(const entry of sorted){
+    if(selected.length>=limit)break;
+    const key=layoutKey(entry,scope);
+    if(layouts.has(key))continue;
+    layouts.add(key);
+    selected.push(entry);
   }
   return selected;
 }
 
-export function groupImplicitCandidates(candidates:Candidate[],scope:Scope){
-  const groups=new Map<string,Candidate[]>();
-  for(const candidate of candidates){
-    const {key}=implicitGroup(candidate.options);
-    const group=groups.get(key);
-    if(group)group.push(candidate);
-    else groups.set(key,[candidate]);
-  }
-  return [...groups.values()].flatMap(group=>selectImplicitCandidates(group,IMPLICIT_VARIANTS_PER_GROUP,scope))
+export function groupImplicitCandidates(candidates:Candidate[],scope:Scope,plans:OptimizerOptions[]){
+  const usage=candidates.map(candidate=>{
+    const active=candidate.lines.filter(line=>line.begin>=scope.begin&&line.begin<scope.end);
+    const mostHyphens=Math.max(0,...paragraphHyphenCounts(active).values());
+    return {candidate,active,mostHyphens};
+  });
+  return plans.flatMap(options=>{
+    const {enabled,min,max}=options.tracking;
+    const cap=options.hyphenate?options.maxHyphensPerParagraph??Infinity:0;
+    const eligible=usage.filter(({mostHyphens,active})=>mostHyphens<=cap&&active.every(line=>
+      (enabled?line.tracking>=min-1e-8&&line.tracking<=max+1e-8:Math.abs(line.tracking)<1e-8)&&scalingAllowed(line,options)));
+    // Sampled searches can miss a good layout. Every row may use the layouts its permissions admit.
+    return selectImplicitCandidates(eligible.map(({candidate})=>candidate),IMPLICIT_VARIANTS_PER_GROUP,scope)
+      .map(candidate=>({...candidate,options}));
+  })
     .sort((a,b)=>a.score-b.score||a.changes-b.changes);
 }

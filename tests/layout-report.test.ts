@@ -2,7 +2,7 @@ import {expect,it} from 'vitest';
 import {analyzeLayout} from '../src/core/layout-analysis';
 import {DEFAULTS} from '../src/shared/options';
 import {reportCandidate} from '../src/core/candidate-report';
-import {METRIC_PROFILE} from '../src/core/metric-profile';
+import {METRIC_PROFILE,refinementDiscounts,refinementProfile,refinementSearchOptions} from '../src/core/metric-profile';
 import {scoreLayout} from '../src/core/search';
 import type {DocumentSnapshot,LineMeasurement,ParagraphStyle} from '../src/shared/types';
 
@@ -12,6 +12,26 @@ const row=(i:number,fields:Partial<LineMeasurement>={}):LineMeasurement=>({
   x:0,y:i*14,height:14,hyphen:false,paragraph:0,final:false,tracking:0,widthScale:1,...fields,
 });
 const style:ParagraphStyle={begin:0,end:100,left:0,right:0,first:0,leading:14,before:0,after:0};
+
+it('discounts the permitted moves at each stage and keeps the second-stage costs for the tracking pass',()=>{
+  const options={...DEFAULTS,tracking:{enabled:true,min:-6,max:6},widthScale:{enabled:true,min:.99,max:1.01}};
+  const discounts=refinementDiscounts(options);
+  const first=refinementProfile(1,discounts),second=refinementProfile(2,discounts),third=refinementProfile(3,discounts);
+  expect(first.weights.hyphen).toBeCloseTo(METRIC_PROFILE.weights.hyphen/2);
+  expect(second.weights.hyphen).toBe(0);
+  expect(second.weights.approvedHyphen).toBe(0);
+  for(const key of ['tracking','glyphWidth'] as const){
+    expect(first.weights[key]).toBeCloseTo(METRIC_PROFILE.weights[key]/2);
+    expect(second.weights[key]).toBeCloseTo(METRIC_PROFILE.weights[key]/6);
+  }
+  expect(third).toEqual(second);
+  expect(third.weights.hyphenRun).toBe(METRIC_PROFILE.weights.hyphenRun);
+  expect(refinementSearchOptions(options,1).maxHyphens).toBeNull();
+  expect(refinementSearchOptions(options,2).maxHyphens).toBe(1);
+  expect(refinementSearchOptions({...options,maxHyphens:0},2).maxHyphens).toBe(0);
+  expect(refinementProfile(2,refinementDiscounts({...DEFAULTS,hyphenate:false})).weights.lineCount)
+    .toBeCloseTo(METRIC_PROFILE.weights.lineCount/6);
+});
 
 it('measures visible edges independently of fit and reports a flat run once',()=>{
   const rows=[row(0,{x:10,width:80,available:90}),row(1),row(2)];
@@ -79,6 +99,23 @@ it('charges a repeated suffix and a river once in the ranked layout',()=>{
   expect(candidate.score-noRiver).toBeCloseTo(river.cost);
 });
 
+it('finds and scores nearby hyphens once, with extra cost for the short intervening line',()=>{
+  const profile=refinementProfile(2,['hyphenation']);
+  const ends=[row(0,{text:'one version ver-',hyphen:true}),row(2,{text:'a nearby exam-',breakKind:'literal hyphen'})];
+  const sample=(width:number)=>[ends[0],row(1,{width}),ends[1]];
+  const find=(lines:LineMeasurement[])=>analyzeLayout(lines,DEFAULTS,selection,{},profile).findings.filter(f=>f.issue==='nearbyHyphens');
+  expect(find([ends[0],row(1),row(2)])).toHaveLength(0);
+  expect(find([ends[0],row(1),{...ends[1],paragraph:1}])).toHaveLength(0);
+  expect(find(sample(90))).toEqual([expect.objectContaining({lines:[0,1,2],cost:.18})]);
+  const lines=sample(80);
+  const [finding]=find(lines);
+  expect(finding.cost).toBeCloseTo(.48);
+  expect(finding.values.middleSetbackPt).toBeCloseTo(10);
+  const withoutPair={...profile,weights:{...profile.weights,nearbyHyphen:0,hyphenSetback:0}};
+  expect(scoreLayout(lines,DEFAULTS,selection,undefined,profile)-scoreLayout(lines,DEFAULTS,selection,undefined,withoutPair))
+    .toBeCloseTo(finding.cost);
+});
+
 it.each([['am 2.','Oktober 2001'],['zum Preis von 200','000 Euro'],['in einem z.','B. markierten Fall'],['Georg von','Müggenburg kam']])
 ('keeps together %s / %s when word-group scoring is enabled',(left,right)=>{
   const lines=[row(0,{text:left}),row(1,{text:right,final:true})];
@@ -100,6 +137,8 @@ it('marks and charges a single well-formed hyphenated break once',()=>{
   expect(result.report?.findings).toEqual([expect.objectContaining({issue:'hyphen',line:0,
     values:{kind:'pattern',word:'Flattersatz'},cost:METRIC_PROFILE.weights.hyphen})]);
   expect(result.score-score(plain).score).toBeCloseTo(METRIC_PROFILE.weights.hyphen);
+  expect(result.scoreBreakdown?.breaks).toBeCloseTo(METRIC_PROFILE.weights.hyphen);
+  expect(Object.values(result.scoreBreakdown!).reduce((sum,cost)=>sum+cost,0)).toBeCloseTo(result.score);
 });
 
 it('labels spacing provenance and distinguishes a missing measurement from zero rivers',()=>{

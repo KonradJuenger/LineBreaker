@@ -84,8 +84,10 @@ details[open] > summary { margin-bottom: 12px; }
 .preview-heading, .variant-heading {
   min-height: 48px; align-items: center; padding: 7px 10px; border-bottom: var(--rule);
 }
-.variant-heading { display: flex; }
+.variant-heading { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .variant-heading h3 { margin: 0; font-size: 15px; font-weight: 700; }
+.variant-hyphen-budget { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 11px; }
+.variant-hyphen-budget select { width: auto; margin: 0; padding: 3px 4px; }
 .variant-panel-body { min-height: 0; overflow: auto; padding: 0 8px 8px; scrollbar-width: thin; }
 .variant-empty-state { color: var(--muted); line-height: 1.45; margin: 10px 2px 2px; }
 .preview-heading { position: relative; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px; }
@@ -172,7 +174,7 @@ details[open] > summary { margin-bottom: 12px; }
 [data-issue=group] { --proof-tone: #ff9900; }
 [data-issue=punctuation] { --proof-tone: #ff0000; }
 [data-issue=hyphen] { --proof-tone: #6600ff; }
-[data-issue=hyphens] { --proof-tone: #7700ff; }
+[data-issue=hyphens], [data-issue=nearbyHyphens] { --proof-tone: #7700ff; }
 [data-issue=fragment] { --proof-tone: #4400ff; }
 [data-issue=repeated] { --proof-tone: #aa00ff; }
 [data-issue=exposedDivision] { --proof-tone: #ff0077; }
@@ -251,7 +253,7 @@ details[open] > summary { margin-bottom: 12px; }
 
 .candidate-list { display: flex; gap: 8px; flex-wrap: wrap; }
 .candidate-list:not(:empty) { margin-top: 8px; }
-.variant-split { display: grid; grid-template-columns: minmax(0, 1fr) 25px; }
+.variant-split { display: grid; grid-template-columns: minmax(0, 1fr) 28px; }
 .variant-split > .variant-refine { border-left: 0; padding-inline: 0; text-align: center; font-weight: 700; }
 .variant-split > button:focus-visible { z-index: 1; }
 .variant-grid { table-layout: fixed; border-collapse: separate; border-spacing: 0 2px; }

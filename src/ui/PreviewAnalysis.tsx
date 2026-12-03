@@ -8,7 +8,7 @@ import {previewScale} from './specimen';
 export const proofLabels:Record<LayoutIssue,string>={
   short:'Early break',cut:'Deep cut',ending:'Short final line',singleWord:'Single-word ending',paragraph:'Unclear paragraph break',
   punctuation:'Stranded punctuation',tip:'Short word at edge',group:'Possible separated word group',
-  hyphen:'Hyphenated break',hyphens:'Consecutive hyphens',fragment:'Short fragment',repeated:'Repeated hyphen ending',exposedDivision:'Short division at edge',
+  hyphen:'Hyphenated break',hyphens:'Consecutive hyphens',nearbyHyphens:'Nearby hyphens',fragment:'Short fragment',repeated:'Repeated hyphen ending',exposedDivision:'Short division at edge',
   staircase:'Stair-step edge',even:'Repeated line lengths',bulge:'Bulging edge',rhythm:'Rhythm miss',
   gap:'Wide word space',texture:'Uneven word spacing',river:'Space river',
 };
@@ -23,6 +23,7 @@ const proofDescriptions:Record<LayoutIssue,string>={
   group:'The break may separate text that belongs together.',
   hyphen:'A word or compound continues across this line break.',
   hyphens:'Hyphens end several consecutive lines.',
+  nearbyHyphens:'Just one line separates these hyphens. A deeper setback between them makes the pair stand out more.',
   fragment:'The break leaves a short word fragment on one side.',
   repeated:'Two consecutive hyphenated lines end with the same letters.',
   exposedDivision:'A short hyphenated fragment protrudes at the edge.',
@@ -128,7 +129,7 @@ export function AnalysisMarks({analysis,lines,side,proof,baselineOffset=0,xOffse
           </g>;
         }
         const range=['short','cut','rhythm','paragraph','gap','texture'].includes(issue);
-        const edge=['even','staircase','bulge'].includes(issue);
+        const edge=['even','staircase','bulge','nearbyHyphens'].includes(issue);
         return <g key={id} {...common}>
           {range ? <rect className="proof-window" x={Math.min(x,end)} y={top(line)} width={Math.max(2,Math.abs(end-x))} height={boxHeight(line)}/>
           : edge ? <>

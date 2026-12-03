@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { mkdirSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import { randomUUID } from 'node:crypto';
-import type { Candidate, DocumentSnapshot, FontBinding, OptimizerOptions } from '../shared/types';
+import type { Candidate, DocumentSnapshot, FontBinding, OptimizationResult, OptimizerOptions, SearchMode } from '../shared/types';
 import { validateOptions } from '../shared/options';
 import { AffinityService } from './affinity-service';
 import { selectDiverseCandidates } from '../core/diversity';
@@ -12,8 +12,10 @@ import {fitCapturedGaps} from './fit-gaps';
 import {greedyLayout} from '../core/greedy';
 import {makeMeasure} from './shaping';
 import {refineTracking,refinementTrackingLimit} from '../core/tracking-refinement';
-import {measureWordGaps} from '../core/typography';
+import {divisionEnding,measureWordGaps} from '../core/typography';
 import {reportCandidate} from '../core/candidate-report';
+import {implicitGroup,selectImplicitCandidates} from '../core/implicit-search';
+import {refinementDiscounts,refinementProfile,refinementSearchOptions} from '../core/metric-profile';
 let window: BrowserWindow; let snapshot: DocumentSnapshot | null = null;
 let worker: Worker | null = null; let candidates: Candidate[] = []; const bindings: FontBinding[] = [];
 let affinity: AffinityService; let activeOperation = false; let cancelled = false;
@@ -32,6 +34,76 @@ async function exclusive<T>(run:()=>Promise<T>):Promise<T>{
 function checkCancelled(){if(cancelled)throw new Error('Operation cancelled.');}
 const presets: Record<string, OptimizerOptions> = {};
 function progress(stage: string, completed = 0, total = 1,stats?:import('../shared/types').SearchTelemetry) { window.webContents.send('progress', { stage, completed, total,stats }); }
+function searchWorker(snapshot:DocumentSnapshot,options:OptimizerOptions,mode:SearchMode){
+  return new Promise<{candidates:Candidate[];stages:[Candidate[],Candidate[]]}>((resolve,reject)=>{
+    const active=new Worker(join(__dirname,'worker.cjs'),{workerData:{snapshot,options,bindings,mode,prepareStages:true}});
+    worker=active;
+    let settled=false;
+    active.on('message',async result=>{
+      if(settled)return;
+      if(result.type==='progress'){if(!cancelled)progress(result.stage,0,1,result.stats);return;}
+      if(result.type==='preview'){if(!cancelled)window.webContents.send('candidates',[result.candidate]);return;}
+      settled=true;worker=null;await active.terminate();
+      if(result.error)reject(new Error(result.error));else resolve(result);
+    });
+    active.once('error',error=>{settled=true;worker=null;reject(error);});
+    active.once('exit',()=>{if(!settled){worker=null;reject(new Error('Search cancelled.'));}});
+  });
+}
+async function prepareRefinements(captured:DocumentSnapshot,originals:Candidate[],stages:[Candidate[],Candidate[]]){
+  const rows=new Map<string,Candidate[]>();
+  for(const candidate of originals){
+    const key=implicitGroup(candidate.options).key;
+    const row=rows.get(key)??[];
+    row.push(candidate);rows.set(key,row);
+  }
+  const refinements:Candidate[]=[];
+  let engine:Awaited<ReturnType<typeof makeMeasure>>|undefined;
+  try{
+    for(const [key,row] of rows){
+      checkCancelled();
+      const base=row[0].options;
+      const discounts=refinementDiscounts(base);
+      for(const stage of [1,2] as const){
+        const options=refinementSearchOptions(base,stage);
+        const profile=refinementProfile(stage,discounts);
+        const pool=stages[stage-1].filter(candidate=>implicitGroup(candidate.options).key===key);
+        for(const candidate of row){
+          const withinLimit=candidate.lines.every((line,i)=>{
+            if(line.begin<captured.selection.begin||line.begin>=captured.selection.end||divisionEnding(line)===null)return true;
+            if(options.maxHyphens===0)return false;
+            const previous=candidate.lines[i-1];
+            return options.maxHyphens!==1||previous?.paragraph!==line.paragraph||divisionEnding(previous)===null;
+          });
+          if(withinLimit)pool.push(reportCandidate(captured,{...candidate,options},profile));
+        }
+        const ranked=selectImplicitCandidates(pool,row.length,captured.selection);
+        if(!ranked.length)continue;
+        for(const [index,original] of row.entries()){
+          const layout=ranked[index]??ranked.at(-1)!;
+          const offered:Candidate={...layout,id:original.id+'+'.repeat(stage),searchMode:original.searchMode,
+            refinement:{originalId:original.id,stage,discounts}};
+          refinements.push(offered);
+          if(stage!==2)continue;
+          engine??=await makeMeasure(captured,bindings);
+          checkCancelled();
+          const {measure}=engine;
+          const fit=refineTracking(layout.lines,options,captured,measure);
+          const lines=fit?.lines.map((line,i)=>line===layout.lines[i]?line:{...line,
+            wordGaps:measureWordGaps(line,captured.text,measure),gapSource:'fitted estimate' as const})??layout.lines;
+          const limit=refinementTrackingLimit;
+          const adjusted=fit?{...options,perLine:true,
+            tracking:options.tracking.enabled?options.tracking:{enabled:true,min:-limit,max:limit}}:options;
+          const changes=lines.filter(line=>line.begin>=captured.selection.begin&&line.begin<captured.selection.end&&
+            (line.hyphen||line.tracking!==0||line.widthScale!==1)).length;
+          refinements.push(reportCandidate(captured,{...offered,id:original.id+'+++',lines,changes,options:adjusted,breakOnly:false,
+            refinement:{originalId:original.id,stage:3,discounts,trackingFit:fit?.refinement}}));
+        }
+      }
+    }
+  }finally{engine?.dispose();}
+  return refinements;
+}
 async function verifySelection(captured:DocumentSnapshot,candidate:Candidate):Promise<Candidate>{
   if(candidate.status!=='estimated')return candidate;
   progress('Verifying in Affinity…');
@@ -43,12 +115,42 @@ async function verifySelection(captured:DocumentSnapshot,candidate:Candidate):Pr
   candidates=candidates.map(entry=>entry.id===updated.id?updated:entry);
   return updated;
 }
-function demo(): DocumentSnapshot {
-  const passages = [
-    'Typography gives language a visible rhythm. A deliberate alternation of short and long lines can bring structure to a paragraph, while a quieter edge suits continuous reading. The best setting depends on the words, the typeface, and the space available. To see the effect, read the passage once for meaning and once for the shape of the column. Notice where a line finishes with a complete phrase and where it leaves a small word behind. A good line break gives the eye a place to turn without asking the reader to put the phrase back together.',
-    'Try reading this paragraph without looking at the right margin. The line endings rarely announce themselves unless a short word sticks out or several breaks fall at almost the same place. In a narrow column, a well-placed hyphen can make a long compound easier to carry across two lines. On a wider measure, a break after a comma may already do the work. Compare a few different layouts and notice where the punctuation gives you a pause. Then check whether the next line begins where you would expect the sentence to continue.',
-    'Then look at the paragraph as a whole. A few nearly equal lines can make a quiet stretch before the edge opens again. The last line has a different job because it marks the end of a thought. Moving a single word can change that cue and the rhythm of the lines above it. In Block view, follow the right edge down the column and notice which line draws your eye first. Switch back to Text and see what the words are doing at that spot. The line that looks out of place may be carrying a long word or a phrase that belongs together. Try a different variant and read it again before deciding.',
+function demo(): {study:DocumentSnapshot;originalText:string} {
+  const paragraphsAsSet = [
+    [
+      'The dispatcher pinned a handwritten notice to the loading board',
+      'before sunrise on Tuesday, when the wind still carried rain',
+      'from the harbor. It listed the intercontinental shipments',
+      'that would arrive before the first ferry',
+      'and those that would wait.',
+      'One crate',
+      'held an experimental spectrophotometer with a replacement case.',
+      'The note gave its weight as 45',
+      'kg and asked Delaney to leave it beside the freight elevator',
+      'until the supervisor could check the inventory.',
+    ],
+    [
+      'At dawn the first driver left a message under the door.',
+      'At dawn the second driver carried a clipboard to the office.',
+      'At dawn the third driver unlocked the refrigerated compartment.',
+      'By noon only the consignment with the smallest label was missing,',
+      'although the manifest showed an extraordinarily tidy record of',
+      'every handover. The substitute clerk had written the address',
+      'correctly but had left the classification field blank',
+      'overnight.',
+    ],
+    [
+      'The investigators took the ordinary precautions, collecting',
+      'photographs and reconstructing the sequence of movements before',
+      'closing the depot. They found an unmistakable discrepancy in the',
+      'documentation: every barcode had been scanned at the wrong',
+      'door. Nothing had disappeared. The electromechanical scanner had',
+      'been assigned to the neighboring warehouse when a replacement',
+      'arrived. The superintendent returned the consignment to its',
+      'owner.',
+    ],
   ];
+  const passages=paragraphsAsSet.map(lines=>lines.join(' '));
   const text = passages.join('\n');
   let end = 0;
   const paragraphs = passages.map((passage, index) => {
@@ -57,7 +159,11 @@ function demo(): DocumentSnapshot {
     end += passage.length + (last ? 0 : 1);
     return { begin, end, left: 0, right: 0, first: 0, leading: 17, before: 0, after: last ? 0 : 8 };
   });
-  return { version: 1, id: 'demo', fingerprint: 'demo', name: '', text, positions: Array.from({ length: text.length + 1 }, (_, i) => i), glyphs: [{ begin: 0, end: text.length, family: 'Georgia', postscript: 'Georgia', style: 'Regular', size: 12, tracking: 0, scaleX: 1, scaleY: 1 }], paragraphs, selection: { begin: 0, end: text.length }, frame: { width: 370, height: 550 }, dpi: 72, warnings: ['Estimated study. Affinity verification is required before application.'], demo: true };
+  const study:DocumentSnapshot={version:1,id:'demo',fingerprint:'demo',name:'',text,positions:Array.from({length:text.length+1},(_,i)=>i),
+    glyphs:[{begin:0,end:text.length,family:'Georgia',postscript:'Georgia',style:'Regular',size:12,tracking:0,scaleX:1,scaleY:1}],
+    paragraphs,selection:{begin:0,end:text.length},frame:{width:370,height:550},dpi:72,
+    warnings:['Estimated study. Affinity verification is required before application.'],demo:true};
+  return {study,originalText:paragraphsAsSet.map(lines=>lines.join('\u2028')).join('\n')};
 }
 if(primaryInstance)app.whenReady().then(async () => {
   affinity=new AffinityService(app.isPackaged?process.resourcesPath:app.getAppPath());
@@ -81,13 +187,17 @@ if(primaryInstance)app.whenReady().then(async () => {
     progress('Selection captured',1,1);return snapshot;
   }));
   ipcMain.handle('demo', () => exclusive(async () => {
-    const study=demo();
+    const {study,originalText}=demo();
     const fontPath=join(process.env.WINDIR??'C:/Windows','Fonts','georgia.ttf');
     try {
       await readFile(fontPath);
       if(!bindings.some(b=>b.postscript==='Georgia'))bindings.push({postscript:'Georgia',path:fontPath,index:0});
       const engine=await makeMeasure(study,bindings);
-      try{study.originalLines=greedyLayout(study,engine.measure);}finally{engine.dispose();}
+      try{
+        // Demo-only wraps take the place of spaces, so both versions share source offsets.
+        study.originalLines=greedyLayout({...study,text:originalText},engine.measure)
+          .map(line=>line.breakKind==='forced'?{...line,breakKind:'space'}:line);
+      }finally{engine.dispose();}
     }catch{study.warnings.push('Add the Georgia font file to measure the example.');}
     snapshot=study;candidates=[];
     return study;
@@ -102,57 +212,27 @@ if(primaryInstance)app.whenReady().then(async () => {
     const {openSync}=await import('fontkit');const parsed = openSync(result.filePaths[0]); const fonts = 'fonts' in parsed ? parsed.fonts : [parsed];
     fonts.forEach((font, index) => { const old = bindings.findIndex(b => b.postscript === font.postscriptName); if (old >= 0) bindings.splice(old, 1); bindings.push({ postscript: font.postscriptName, path: result.filePaths[0], index }); }); await save(); return fonts.map(f => f.postscriptName).join(', ');
   });
-  ipcMain.handle('optimize', async (_event, input, mode='explicit') => exclusive(async () => {
+  ipcMain.handle('optimize', async (_event, input, mode='explicit') => exclusive(async ():Promise<OptimizationResult> => {
     if (!snapshot) throw new Error('Capture a frame or open a study first.');
     if(mode!=='explicit'&&mode!=='implicit')throw new Error('Choose a search mode.');
     const captured=snapshot;
-    const options = validateOptions(input);candidates=[];progress('Searching line breaks…');
-    const estimated=await new Promise<Candidate[]>((resolve, reject) => {
-      const active = new Worker(join(__dirname, 'worker.cjs'), { workerData: { snapshot, options, bindings, mode } }); worker = active;
-      let settled = false;
-      active.on('message', async result => {
-        if(settled)return;
-        if(result.type==='progress'){if(!cancelled)progress(result.stage,0,1,result.stats);return;}
-        if(result.type==='preview'){if(!cancelled)window.webContents.send('candidates',[result.candidate]);return;}
-        settled = true; worker = null; await active.terminate(); if (result.error) reject(new Error(result.error)); else resolve(result.candidates);
-      });
-      active.once('error', error => { settled = true; worker = null; reject(error); });
-      active.once('exit', () => { if (!settled) { worker = null; reject(new Error('Search cancelled.')); } });
-    });
+    const options=validateOptions(input);candidates=[];progress('Searching line breaks…');
+    const {candidates:estimated,stages}=await searchWorker(captured,options,mode);
     checkCancelled();
     const searchId=randomUUID();
-    candidates=(mode==='implicit'?estimated:selectDiverseCandidates(estimated,captured.demo?3:20,captured.selection))
+    const originals=(mode==='implicit'?estimated:selectDiverseCandidates(estimated,captured.demo?3:20,captured.selection))
       .map(candidate=>({...candidate,id:`${searchId}:${candidate.id}`}));
-    if(!candidates.length)throw new Error(mode==='implicit'
+    if(!originals.length)throw new Error(mode==='implicit'
       ?'No layout fits this frame with at least two words on the last line of each multiline paragraph. Try resizing the frame.'
       :'No layout fits the selected limits. Multiline paragraphs need at least two words on their last line. Try wider typography limits or resizing the frame.');
-    progress(`${candidates.length} estimated candidates`,1,1);return candidates;
+    progress('Preparing tracking refinements…');
+    const refinements=await prepareRefinements(captured,originals,stages);
+    checkCancelled();
+    candidates=[...originals,...refinements];
+    progress(`${originals.length} estimated candidates`,1,1);
+    return {candidates:originals,refinements};
   }));
   ipcMain.handle('cancel', async () => {cancelled=true;await worker?.terminate();worker=null;progress('Cancelling…');});
-  ipcMain.handle('refine', (_event,id) => exclusive(async()=>{
-    const captured=snapshot;
-    const base=candidates.find(candidate=>candidate.id===id&&!candidate.refinement);
-    if(!captured||!base||base.partial)throw new Error('Select a complete variant first.');
-    const refinedId=base.id+'++';
-    const cached=candidates.find(candidate=>candidate.id===refinedId);
-    if(cached)return cached;
-    progress('Fitting rhythm with tracking…');
-    const engine=await makeMeasure(captured,bindings);
-    try{
-      const refined=refineTracking(base.lines,base.options,captured,engine.measure);
-      if(!refined)return null;
-      const lines=refined.lines.map((line,index)=>line===base.lines[index]?line:{...line,
-        wordGaps:measureWordGaps(line,captured.text,engine.measure),gapSource:'fitted estimate' as const});
-      const limit=refinementTrackingLimit;
-      const options={...base.options,perLine:true,tracking:base.options.tracking.enabled?base.options.tracking:{enabled:true,min:-limit,max:limit}};
-      const changes=lines.filter(line=>line.begin>=captured.selection.begin&&line.begin<captured.selection.end&&
-        (line.hyphen||line.tracking!==0||line.widthScale!==1)).length;
-      const candidate=reportCandidate(captured,{...base,id:refinedId,lines,changes,options,status:'estimated',pdf:undefined,
-        reason:undefined,breakOnly:false,refinement:{...refined.refinement,originalId:base.id}});
-      candidates.push(candidate);
-      return candidate;
-    }finally{engine.dispose();}
-  }));
   ipcMain.handle('verify', (_event,id) => exclusive(async()=>{
     const candidate=candidates.find(c=>c.id===id);
     if(!snapshot||snapshot.demo||!candidate)throw new Error('Capture an Affinity paragraph and select a variant first.');

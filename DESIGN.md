@@ -24,7 +24,7 @@ The line inspector covers the original and the result, including lines with no f
 
 Original and Result share a hideable strip of line measurements anchored to their baselines. Its space stays reserved while hidden. Each row shows the line number and character count. Applied tracking and glyph-width changes, hyphenated breaks, and Flatterzone shortfalls use small translucent labels. A row opens the full inspector. Individual hyphenated breaks get their own Analysis marks and cost.
 
-Explicit and Implicit share the rhythm and Flatterzone controls. Explicit exposes edge anchoring and fine typography fitting alongside the rule controls and presets. The variants panel sits left of the preview. The Implicit grid runs from fewer to wider permissions vertically and from lower to higher cost across four columns. Tinted cells pair the shared cost scale with numeric values. The selected variant shows its limits and actual adjustments.
+Explicit and Implicit share the rhythm and Flatterzone controls. Explicit exposes edge anchoring and fine typography fitting alongside the rule controls and presets. The variants panel sits left of the preview. The Implicit grid runs from fewer to wider permissions vertically and from lower to higher cost across four columns. Each result pairs its score with a control that cycles through +, ++, and +++ refinements. The selected variant shows its limits, actual adjustments, and cost breakdown.
 
 ## Measurements and motion
 

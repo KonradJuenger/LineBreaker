@@ -24,9 +24,9 @@ test('opens a study, searches real fonts, and exposes mechanical Flatterzone con
     await expect(originalRail.locator('.line-metric-count').first()).toHaveText(study.originalLines![0].text.trimEnd().length+' ch');
     expect(study.originalLines!.length).toBeGreaterThan(20);
     const body=study.originalLines!.filter(line=>!line.final);
-    const meanLength=body.reduce((sum,line)=>sum+line.text.length,0)/body.length;
-    expect(meanLength).toBeGreaterThanOrEqual(62);
-    expect(meanLength).toBeLessThanOrEqual(68);
+    expect(body.filter(line=>line.width/line.available<.55).length).toBeGreaterThanOrEqual(2);
+    expect(study.originalLines!.filter(line=>line.final&&/^\p{L}+\.$/u.test(line.text))).toHaveLength(2);
+    expect(study.text).not.toContain('\u2028');
     await originalRail.getByRole('button',{name:'Inspect line 1',exact:true}).click();
     await expect(sidebar).toHaveAttribute('aria-expanded','true');
     await expect(page.locator('.details .proof-detail')).toContainText('Original · Line 1');
@@ -52,7 +52,10 @@ test('opens a study, searches real fonts, and exposes mechanical Flatterzone con
       expect(preview.status).toBe('estimated');
       expect(preview.options.rhythm).toBe('alternating');
       if(preview.partial)expect(preview.lines.at(-1)!.next).toBeLessThan(sourceLength);
-      else expect(preview.lines.at(-1)?.next).toBe(sourceLength);
+      else{
+        expect(preview.lines.at(-1)?.next).toBe(sourceLength);
+        expect(preview.lines.filter(line=>line.final&&/^\p{L}+\.$/u.test(line.text))).toHaveLength(0);
+      }
     }
     await page.getByText('Result line profile',{exact:true}).click();
     await expect(page.getByRole('img',{name:'Line lengths as a percentage of available width'})).toBeVisible();
@@ -258,7 +261,9 @@ test('opens a study, searches real fonts, and exposes mechanical Flatterzone con
     await expect(page.getByText('Line breaks',{exact:true})).toHaveCount(0);
     await expect(page.getByLabel('Rhythm',{exact:true})).toHaveValue('alternating');
     await expect(page.getByLabel('Flatterzone',{exact:true})).toHaveValue('20');
-    await page.evaluate(()=>{(window as any).liveFrames=[];window.flatterwerk.onCandidates(([candidate])=>{
+    await page.evaluate(()=>{(window as any).liveFrames=[];(window as any).searchStages=[];
+      window.flatterwerk.onProgress(update=>(window as any).searchStages.push(update.stage));
+      window.flatterwerk.onCandidates(([candidate])=>{
       (window as any).liveFrames.push({id:candidate.id,complete:candidate.lines.at(-1)?.next,analyzed:Boolean(candidate.report)});
     });});
     await page.getByRole('button',{name:'Optimize paragraph',exact:true}).click();
@@ -275,6 +280,9 @@ test('opens a study, searches real fonts, and exposes mechanical Flatterzone con
     await page.getByRole('button',{name:'Resume preview',exact:true}).click();
     await expect(page.getByRole('status')).toContainText('estimated candidates',{timeout:60000});
     await expect(text).toHaveAttribute('aria-pressed','true');
+    const prepared=await page.evaluate(()=>(window as any).searchStages as string[]);
+    expect(prepared.some(stage=>stage.startsWith('Searching + variants'))).toBe(true);
+    expect(prepared.some(stage=>stage.startsWith('Searching ++ variants'))).toBe(true);
     const frames=await page.evaluate(()=>(window as any).liveFrames as {id:string;complete:number;analyzed:boolean}[]);
     expect(new Set(frames.map(frame=>frame.id)).size).toBeGreaterThan(1);
     expect(frames.every(frame=>frame.complete===sourceLength&&frame.analyzed)).toBe(true);
@@ -283,7 +291,7 @@ test('opens a study, searches real fonts, and exposes mechanical Flatterzone con
     await expect(description).toContainText('Typography allowed');
     await expect(description).toContainText('Used in this result');
     const groups=variants.locator('tbody');
-    await expect(groups).toHaveCount(10);
+    await expect(groups).toHaveCount(8);
     await expect(groups.first().locator('th')).toHaveText('Line breaks only');
     await expect(groups.last().locator('th')).toContainText('Hyphenation + Tracking + Glyph width');
     await expect(groups.last().locator('th')).toContainText('Wider limits');
@@ -300,16 +308,43 @@ test('opens a study, searches real fonts, and exposes mechanical Flatterzone con
     await expect(sourceToggle).toHaveAttribute('aria-pressed','true');
     await expect(description).toContainText('Captured typography only');
     await expect(description.locator('dd').first()).toHaveText('Off');
-    const beforeRefinement=await paper.locator('.line').allTextContents();
-    const refine=groups.first().getByRole('button',{name:/Refine Line breaks only, variant 1 with tracking/});
+    const refine=groups.first().getByRole('button',{name:'Refine Line breaks only, variant 1',exact:true});
+    await expect(refine).toHaveText('+');
     await refine.click();
     await expect(refine).toHaveAttribute('aria-pressed','true');
+    await expect(description).toContainText('Variant 1 + settings');
+    await expect(description).toContainText('line count · 50% lower');
+    await refine.click();
     await expect(description).toContainText('Variant 1 ++ settings');
-    await expect(description).toContainText('Rhythm error');
-    expect(await paper.locator('.line').allTextContents()).toEqual(beforeRefinement);
+    const beforeTracking=await paper.locator('.line').allTextContents();
+    await refine.click();
+    await expect(description).toContainText('Variant 1 +++ settings');
+    expect(await paper.locator('.line').allTextContents()).toEqual(beforeTracking);
+    await refine.click();
+    await expect(description).toContainText('Variant 1 + settings');
     await groups.first().getByRole('button',{name:/variant 1, cost/i}).click();
     await expect(refine).toHaveAttribute('aria-pressed','false');
     await expect(description).toContainText('Captured typography only');
+    const hyphenRefinement=groups.nth(1).getByRole('button',{name:'Refine Hyphenation, variant 1',exact:true});
+    await hyphenRefinement.click();
+    await expect(description).toContainText('hyphenation · 50% lower');
+    await hyphenRefinement.click();
+    await expect(description).toContainText('Clean hyphen cost');
+    await expect(description).toContainText('0 · No consecutive hyphenation');
+    const budget=page.getByRole('combobox',{name:'Hyphens per paragraph',exact:true});
+    await expect(budget).toHaveValue('');
+    const noHyphenScores=await groups.first().locator('.variant-score').allTextContents();
+    for(const cap of [1,2,3]){
+      await budget.selectOption(String(cap));
+      await expect(description).toContainText('Variant 1 ++ settings');
+      await expect(description).toContainText(`up to ${cap} per paragraph`);
+      const counts=await description.getByText(/^Paragraph 1 \(\d+\)/).innerText();
+      expect([...counts.matchAll(/\((\d+)\)/gu)].map(match=>Number(match[1])).every(count=>count<=cap)).toBe(true);
+      expect(await groups.first().locator('.variant-score').allTextContents()).toEqual(noHyphenScores);
+      await expect(groups).toHaveCount(8);
+    }
+    await budget.selectOption('');
+    expect(await page.evaluate(()=>(window as any).searchStages)).toEqual(prepared);
     await groups.last().getByRole('button',{name:/variant 4, cost/i}).click();
     await expect(description).toContainText('Glyph width');
     await expect(description).toContainText('Variant 4 settings');

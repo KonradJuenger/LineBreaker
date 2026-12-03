@@ -1,5 +1,5 @@
 import type {DocumentSnapshot,LineMeasurement,OptimizerOptions,WordGap} from '../shared/types';
-import type {MetricProfile} from './metric-profile';
+import {METRIC_PROFILE,type MetricProfile} from './metric-profile';
 import type {Measure} from './search';
 
 export const shortEndingRatio = .35;
@@ -44,12 +44,25 @@ export function divisionEnding(line:LineMeasurement){
   return [...fragment].slice(-3).join('');
 }
 
+export function paragraphHyphenCounts(lines:LineMeasurement[]){
+  const counts=new Map<number,number>();
+  for(const line of lines)counts.set(line.paragraph,(counts.get(line.paragraph)??0)+Number(line.hyphen));
+  return counts;
+}
+
+export function nearbyHyphenCost(first:LineMeasurement,middle:LineMeasurement,last:LineMeasurement,profile:MetricProfile){
+  if(first.paragraph!==last.paragraph||middle.paragraph!==last.paragraph||divisionEnding(first)===null||
+    divisionEnding(middle)!==null||divisionEnding(last)===null)return 0;
+  const {cut}=edgeRelation(first,middle,last,profile);
+  return profile.weights.nearbyHyphen+Math.min(profile.weights.hyphenSetback,3*cut);
+}
+
 export function fragmentCost(minimum:number,profile:MetricProfile){
   return minimum===1?profile.weights.singleLetter:profile.weights.shortFragment*(profile.preferredFragment-minimum)**2;
 }
 
 export function divisionCost(kind:LineMeasurement['breakKind'],profile:MetricProfile){
-  return kind==='approved'?profile.weights.approvedHyphen:profile.weights.hyphen;
+  return kind==='approved'?profile.weights.approvedHyphen:kind==='literal hyphen'?profile.weights.literalHyphen:profile.weights.hyphen;
 }
 
 const month=/^(?:Januar(?:y)?|Februar(?:y)?|März|March|April|Mai|May|Juni|June|Juli|July|August|September|Oktober|October|November|Dezember|December)(?=\s|$|[,.;])/iu;
@@ -98,8 +111,8 @@ export function paragraphCue(line:LineMeasurement,options:OptimizerOptions,conte
   return {clearance,target,limit,indent,cost};
 }
 
-export function riverStepCost(depth:number){
-  return depth<3?0:Math.min(3,.8+(depth-3)*.65);
+export function riverStepCost(depth:number,profile:MetricProfile){
+  return depth<3?0:Math.min(3,profile.weights.river+(depth-3)*profile.weights.riverContinuation);
 }
 
 export function inwardCut(before:LineMeasurement,middle:LineMeasurement,after:LineMeasurement,options:OptimizerOptions){
@@ -125,7 +138,7 @@ export function measureWordGaps(line:LineMeasurement,text:string,measure:Measure
 }
 
 /** Count a river when a chain of interior spaces reaches three consecutive lines. */
-export function analyzeRivers(lines:LineMeasurement[],selection:{begin:number;end:number},rivers?:RiverPoint[][]){
+export function analyzeRivers(lines:LineMeasurement[],selection:{begin:number;end:number},rivers?:RiverPoint[][],profile=METRIC_PROFILE){
   type Track=WordGap & {center:number;depth:number;path?:RiverPoint[]};
   let previous:Track[]=[];
   let paragraph=-1,count=0,cost=0;
@@ -146,7 +159,7 @@ export function analyzeRivers(lines:LineMeasurement[],selection:{begin:number;en
       const depth=(closest?.depth??0)+1;
       if(closest)used.add(closest);
       if(depth===3)count++;
-      cost+=riverStepCost(depth);
+      cost+=riverStepCost(depth,profile);
       const path=rivers?(closest?.path??[]):undefined;
       if(path){
         path.push({line:index,left,right});

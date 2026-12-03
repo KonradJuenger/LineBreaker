@@ -51,7 +51,7 @@ Launching again restores the existing window. Search settings survive reloads an
 5. Compare the estimated variants. Click **Verify in Affinity** for a native preview of the selected variant, or click **Apply in Affinity** to verify and apply it in one step.
 6. Adjust the settings and search again. Apply refreshes the captured paragraph automatically.
 
-Each Apply is one undoable action in Affinity. Use **Example text** to try the controls on a three-paragraph study with about 65 characters per body line before capturing a document.
+Each Apply is one undoable action in Affinity. Use **Example text** to try the controls on a deliberately rough three-paragraph layout. Its uneven rag, split number and unit, and one-word endings are visible in Original before searching.
 
 ### Reset an earlier optimization
 
@@ -61,13 +61,13 @@ Paragraph breaks, ordinary hyphens and current typography are preserved. Reset i
 
 ### Search settings and progress
 
-Implicit keeps the chosen rhythm and Flatterzone. The variant grid sits to the left of the text preview. It starts with **Line breaks only** and ends with wider tracking and glyph-width limits. Each row names the changes it permits and shows up to four distinct compositions in increasing cost order. Color and the numeric cost use the same scale across rows. Select a variant to see it in the preview and review its limits, actual adjustments, and search rules. Implicit detects the language from the source and leaves forced line breaks off. Switching back to Explicit restores the manual settings.
+Implicit shows eight rows with the same rhythm, Flatterzone, and scoring rules. **Hyphens per paragraph** switches the hyphenation rows between 1, 2, 3, and Unlimited discretionary divisions per paragraph. Optimize prepares all four budgets and their refinement stages. The rows without hyphenation stay visible for comparison. Glyph scaling follows tracking and starts when tracking reaches the limit in the same direction. Select a variant to see its actual counts by paragraph, typography adjustments, and cost breakdown.
 
 Each typography setting is tried with hyphenation off, with up to two divisions per paragraph and none on consecutive lines, and without a hard hyphenation cap. Every division still adds to the score.
 
 The activity indicator stays visible during search and verification. During search, the preview rotates through up to four of the lowest-cost complete layouts with Analysis visible, at up to eight updates per second. **Pause preview** freezes the displayed layout for inspection while the solver continues. The final result restores your selected preview mode.
 
-Each variant’s score opens its original layout. **++** keeps those line breaks and uses up to 6 thousandths of an em of tracking in either direction to refine the rhythm. It tries the selected pattern and can align neighboring line endings when that gives a closer fit. Select the score again to return to the original variant.
+Optimize prepares the original layouts and all available refinement stages. The button next to each score cycles through **+**, **++**, and **+++**. **+** halves optional costs. **++** makes clean hyphens free, bars consecutive hyphenated lines, and reduces the other optional costs to one sixth. Line breaks only uses the discounts on line count. **+++** uses the **++** breaks and fine-tunes tracking by up to 6 thousandths of an em. Select the score to return to the original variant.
 
 Explicit line breaks are optional and off by default. You can also preserve the line count or include the final line in the rhythm. Word spacing and frame geometry are preserved.
 
@@ -79,7 +79,9 @@ Move the pointer over either preview to reveal the Flatterzone, then drag its in
 
 **Analysis** shows contour, breaks, spacing, and paragraph cues for the displayed text, with counts comparing the original and selected result. All overlays open together, and every hyphenated break is marked and carries a cost. Hover a callout for an explanation. The sidebar starts collapsed and opens when you select a finding or line. **Line metrics** shows a hideable strip beside either source. Its translucent labels flag applied tracking or scaling, hyphenated breaks, and Flatterzone shortfalls.
 
-Rhythm defaults to comparing neighboring line endings. A steady edge near the inner Flatterzone boundary can score better than a shallow zigzag. When the solver considers that even rhythm, lines closer to full width add cost. Larger setbacks and alternating steps far outside the intended depth also add cost. Enable **Anchor rhythm to column edges** in Explicit mode to reward endings close to their targets. A long line aims for the outer edge, a short line for the inner edge, and a medium line for the midpoint. With Natural rhythm, the toggle favors the outer edge. Unanchored Natural rhythm charges for stair steps, bulges, and accidental straight runs near the outer edge. Exposed one- and two-letter words and short hyphen fragments also add cost.
+A selected pattern puts the strongest weight on how closely endings reach their targets. A long line aims for the outer edge, a short line for the inner edge, and a medium line for the midpoint. The solver also compares the steps between neighboring lines. A steady inset edge can win when the pattern would fit poorly. **Anchor rhythm to column edges** gives fixed targets more weight and turns off that fallback. With Natural rhythm, anchoring favors the outer edge and the default judges the contour without a fixed pattern.
+
+A clean hyphen costs 0.12 points. It can earn that cost back through a closer fit. Short fragments and successive or repeated divisions cost more. A pair with one intervening line also costs more as that line recedes inside its neighbors. This penalty includes visible literal hyphens and stays active in every refinement stage. Small tracking and width changes cost relatively little, and stronger changes get progressively more expensive.
 
 **Fine-fit tracking and scaling** calculates per-line values within the enabled bounds and considers combinations when one adjustment falls short. Paragraph-wide adjustments use shared samples. The optimizer weighs the improved fit against the typography changes and verifies native results in Affinity on demand. On wider lines, breaks after punctuation get a small preference when they compete with similarly good breaks. [TypeSCHOOL on Flattersatz](https://typeschool.de/typografie-flattersatz-soll-flattern/)
 

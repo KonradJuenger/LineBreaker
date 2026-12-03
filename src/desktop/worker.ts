@@ -8,16 +8,18 @@ import { layoutKey,selectDiverseCandidates } from '../core/diversity';
 import { LIVE_UPDATES_PER_SECOND, previewLimiter } from '../core/intermediate';
 import {measureWordGaps} from '../core/typography';
 import {reportCandidate} from '../core/candidate-report';
-import {METRIC_PROFILE,type MetricProfile} from '../core/metric-profile';
-import {groupImplicitCandidates,implicitSettings} from '../core/implicit-search';
+import {METRIC_PROFILE,refinementDiscounts,refinementProfile,refinementSearchOptions,type MetricProfile} from '../core/metric-profile';
+import {groupImplicitCandidates,IMPLICIT_VARIANTS_PER_GROUP,implicitSettings,selectImplicitCandidates} from '../core/implicit-search';
 import type {Candidate,DocumentSnapshot,FontBinding,OptimizerOptions,SearchMode,SearchTelemetry} from '../shared/types';
 
 const byScore=(a:Candidate,b:Candidate)=>a.score-b.score||a.changes-b.changes;
 function sendProgress(stats:SearchTelemetry){
   parentPort!.postMessage({type:'progress',stats,stage:`${stats.phase} · line ${Math.max(1,stats.line)} · ${stats.visited}/${stats.total} characters · ${stats.comparisons.toLocaleString('en-US')} checks · ${(stats.elapsedMs/1000).toFixed(1)}s`});
 }
-function finish(candidates:Candidate[]){
-  parentPort!.postMessage({candidates:candidates.map((candidate,index)=>({...candidate,id:'candidate-'+index}))});
+type StagePools=[Candidate[],Candidate[]];
+type SearchBatch={candidates:Candidate[];stages?:StagePools};
+function finish(candidates:Candidate[],stages?:StagePools){
+  parentPort!.postMessage({candidates:candidates.map((candidate,index)=>({...candidate,id:'candidate-'+index})),stages});
 }
 function livePreview(scope:DocumentSnapshot['selection'],partitioned=false){
   const mayPreview=previewLimiter(LIVE_UPDATES_PER_SECOND);
@@ -47,7 +49,7 @@ function livePreview(scope:DocumentSnapshot['selection'],partitioned=false){
 }
 
 type Partition={index:number;count:number};
-type WorkerOutput={type:'progress';stats?:SearchTelemetry}|{type:'leaders';candidates:Candidate[]}|{candidates:Candidate[]}|{error:string};
+type WorkerOutput={type:'progress';stats?:SearchTelemetry}|{type:'leaders';candidates:Candidate[]}|SearchBatch|{error:string};
 async function parallelImplicit(snapshot:DocumentSnapshot,count:number,started:number){
   const preview=livePreview(snapshot.selection);
   const updates=new Map<number,SearchTelemetry>();
@@ -61,9 +63,9 @@ async function parallelImplicit(snapshot:DocumentSnapshot,count:number,started:n
   }
   const workers:Worker[]=[];
   const timer=setInterval(preview.showNext,1000/LIVE_UPDATES_PER_SECOND);
-  let found:Candidate[];
+  let batches:SearchBatch[];
   try{
-    const tasks=Array.from({length:count},(_,index)=>new Promise<Candidate[]>((resolve,reject)=>{
+    const tasks=Array.from({length:count},(_,index)=>new Promise<SearchBatch>((resolve,reject)=>{
       const worker=new Worker(__filename,{workerData:{...workerData,partition:{index,count}}});
       workers.push(worker);
       worker.on('message',(message:WorkerOutput)=>{
@@ -71,23 +73,26 @@ async function parallelImplicit(snapshot:DocumentSnapshot,count:number,started:n
           if(message.type==='leaders')preview.offer(message.candidates);
           else if(message.stats){latest=message.stats;updates.set(index,latest);report();}
         }else if('error' in message)reject(new Error(message.error));
-        else {preview.offer(message.candidates.slice(0,4));resolve(message.candidates);}
+        else {preview.offer(message.candidates.slice(0,4));resolve(message);}
       });
       worker.once('error',reject);
       worker.once('exit',code=>reject(new Error(`Search worker exited (${code}).`)));
     }));
-    found=(await Promise.all(tasks)).flat().sort((a,b)=>a.searchPass!-b.searchPass!);
+    batches=await Promise.all(tasks);
   }finally{
     clearInterval(timer);
     await Promise.all(workers.map(worker=>worker.terminate()));
   }
   report(true);
-  finish(groupImplicitCandidates(found,snapshot.selection));
+  const found=batches.flatMap(batch=>batch.candidates).sort((a,b)=>a.searchPass!-b.searchPass!);
+  const stages:StagePools|undefined=workerData.prepareStages?
+    [batches.flatMap(batch=>batch.stages?.[0]??[]),batches.flatMap(batch=>batch.stages?.[1]??[])]:undefined;
+  finish(groupImplicitCandidates(found,snapshot.selection,implicitSettings(workerData.options)),stages);
 }
 
 async function run() {
-  const {snapshot,options,bindings,mode='explicit',partition}=workerData as {
-    snapshot:DocumentSnapshot; options:OptimizerOptions; bindings:FontBinding[]; mode?:SearchMode; partition?:Partition;
+  const {snapshot,options,bindings,mode='explicit',partition,prepareStages}=workerData as {
+    snapshot:DocumentSnapshot; options:OptimizerOptions; bindings:FontBinding[]; mode?:SearchMode; partition?:Partition;prepareStages?:boolean;
   };
   const started=Date.now();
   const progress=(stage:string)=>parentPort!.postMessage({type:'progress',stage});
@@ -132,7 +137,7 @@ async function run() {
     divisionCache.set(key,divisions);
     return divisions;
   }
-  const plans=mode==='implicit'?implicitSettings(options,Boolean(snapshot.originalLines?.length)):[options];
+  const plans=mode==='implicit'?implicitSettings(options):[options];
   if(plans[0].hyphenate)progress('Preparing hyphenation…');
   const divisions=await loadDivisions(plans[0]);
   progress('Loading font measurements…');
@@ -151,7 +156,7 @@ async function run() {
       };
     };
     const gapCache=new Map<string,ReturnType<typeof measureWordGaps>>();
-    const rank=(candidates:Candidate[],limit=24,searchPass?:number)=>candidates.slice(0,limit).map(candidate=>{
+    const rank=(candidates:Candidate[],limit=24,searchPass?:number,metric=profile,evaluation=options)=>candidates.slice(0,limit).map(candidate=>{
       const lines=candidate.lines.map(line=>{
         if(line.begin<snapshot.selection.begin||line.begin>=snapshot.selection.end)return line;
         const key=[line.begin,line.end,line.hyphen,line.tracking,line.widthScale].join(':');
@@ -159,8 +164,8 @@ async function run() {
         if(!wordGaps){wordGaps=measureWordGaps(line,snapshot.text,engine.measure);gapCache.set(key,wordGaps);}
         return {...line,wordGaps,gapSource:'shaped estimate' as const};
       });
-      const effective=mode==='implicit'?{...candidate,searchMode:mode,searchPass}:{...candidate,options};
-      return reportCandidate(snapshot,{...effective,lines},profile);
+      const effective=mode==='implicit'?{...candidate,searchMode:mode,searchPass}:{...candidate,options:evaluation};
+      return reportCandidate(snapshot,{...effective,lines},metric);
     }).sort(byScore);
     const observe=(label:string,searchPass?:number,beamWidth?:number)=>({sample,beamWidth,progress:report(label),
       leaders:(candidates:Candidate[])=>offer(rank(candidates,5,searchPass))});
@@ -172,19 +177,37 @@ async function run() {
       }
       return [...unique.values()];
     }
+    const stages:StagePools|undefined=prepareStages?[[],[]]:undefined;
+    async function prepareRefinementStages(settings:OptimizerOptions,index?:number){
+      if(!stages)return;
+      const divisions=await loadDivisions(settings);
+      const discounts=refinementDiscounts(settings);
+      for(const stage of [1,2] as const){
+        const refined=refinementSearchOptions(settings,stage);
+        const metric=refinementProfile(stage,discounts);
+        const search=prepareSearch(snapshot,refined,engine.measure,divisions,metric);
+        const results=search(undefined,undefined,{sample,beamWidth:index===undefined?undefined:12,
+          progress:report('Searching '+'+'.repeat(stage)+' variants')});
+        const ranked=rank(results,24,index,metric,refined);
+        // Each Implicit stage fills only one row for these permissions and this budget.
+        stages[stage-1].push(...(mode==='implicit'?selectImplicitCandidates(ranked,IMPLICIT_VARIANTS_PER_GROUP,snapshot.selection):ranked));
+      }
+    }
     if(mode==='implicit'){
       const found:Candidate[]=[];
       for(const [index,settings] of plans.entries()){
         if(partition&&index%partition.count!==partition.index)continue;
-        const hyphenation=!settings.hyphenate?'No hyphenation':settings.maxHyphensPerParagraph!==undefined?'Limited hyphenation':'Uncapped hyphenation';
-        const label='Exploring settings '+(index+1)+'/'+plans.length+' · '+hyphenation;
+        const cap=settings.maxHyphensPerParagraph;
+        const budget=!settings.hyphenate?'No hyphenation':cap===undefined?'Unlimited hyphens':`Up to ${cap} per paragraph`;
+        const label='Exploring permissions '+(index+1)+'/'+plans.length+' · '+budget;
         const search=prepareSearch(snapshot,settings,engine.measure,await loadDivisions(settings),profile);
-        const candidates=rank(search(undefined,undefined,observe(label,index,10)),18,index);
+        const candidates=rank(search(undefined,undefined,observe(label,index,12)),24,index);
         offer(candidates);
         found.push(...candidates);
+        await prepareRefinementStages(settings,index);
       }
-      if(partition)parentPort!.postMessage({candidates:found.sort(byScore)});
-      else finish(groupImplicitCandidates(found,snapshot.selection));
+      if(partition)parentPort!.postMessage({candidates:found.sort(byScore),stages});
+      else finish(groupImplicitCandidates(found,snapshot.selection,plans),stages);
       return;
     }
     const enabled=options.tracking.enabled||options.widthScale.enabled;
@@ -222,7 +245,8 @@ async function run() {
       const best=fixed[0];
       if(best)candidates=[...candidates.filter(c=>c!==best),{...best,breakOnly:true}].sort((a,b)=>a.score-b.score||a.changes-b.changes);
     }
-    finish(candidates);
+    if(candidates.length)await prepareRefinementStages(options);
+    finish(candidates,stages);
   }
   finally { engine.dispose(); }
 }

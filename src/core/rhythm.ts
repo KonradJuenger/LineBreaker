@@ -1,4 +1,5 @@
 import type {LineMeasurement,OptimizerOptions} from '../shared/types';
+import {METRIC_PROFILE} from './metric-profile';
 
 type Phase = 'short-long' | 'long-short';
 export type RhythmReading = Phase | 'pattern' | 'even';
@@ -7,6 +8,7 @@ export const initialRhythmCosts:RhythmCosts = [0,0,0];
 
 export function target(options:OptimizerOptions,index:number,width:number,phase:RhythmReading='pattern'){
   if(phase==='even')return width*(1-options.zone);
+  if(options.rhythm==='natural')return width;
   const rhythm=phase==='pattern'?options.rhythm:phase;
   const length=rhythm==='short-long'?index%2===0?'short':'long':
     rhythm==='long-short'?index%2===0?'long':'short':options.pattern[index%options.pattern.length];
@@ -30,20 +32,32 @@ export function rhythmResidual(line:LineMeasurement,previous:LineMeasurement|und
   return {target:targetWidth,error:line.width-targetWidth,measure};
 }
 
-export function advanceRhythm(costs:RhythmCosts,line:LineMeasurement,previous:LineMeasurement|undefined,index:number,options:OptimizerOptions):RhythmCosts{
-  if((line.final&&!options.includeFinal)||options.strength===0||options.rhythm==='natural'&&!options.anchorRhythm)return costs;
-  const cost=(reading:RhythmReading)=>{
-    const residual=rhythmResidual(line,previous,index,options,reading);
-    const error=residual?Math.abs(residual.error)/residual.measure:0;
-    if(options.anchorRhythm){
-      return options.strength*(90*error+500*Math.max(0,error-options.tolerance)**2);
-    }
-    const even=reading==='even';
-    const tolerance=even?Math.min(options.tolerance,.005):options.tolerance;
-    // An even edge can sit near the short-line target. Near-full lines still owe rhythm cost.
-    const projection=even?Math.max(0,line.width/line.available-target(options,index,1,reading)-options.tolerance):0;
-    return options.strength*(500*(Math.max(0,error-tolerance)**2+projection**2)+(even&&residual ? .12 : 0));
+export function rhythmLineCost(line:LineMeasurement,previous:LineMeasurement|undefined,index:number,options:OptimizerOptions,reading:RhythmReading,profile=METRIC_PROFILE){
+  if(!(line.available>0)||line.final&&!options.includeFinal)return 0;
+  const scale=Math.max(.06,options.zone);
+  const weights=profile.weights;
+  const loss=(error:number,tolerance:number,linear=.18)=>{
+    const miss=Math.abs(error),normalized=miss/scale;
+    return linear*normalized+.25*normalized**2+.75*(Math.max(0,miss-tolerance)/scale)**2;
   };
+  const residual=rhythmResidual(line,previous,index,options,reading);
+  const stepError=residual&&residual.measure>0?residual.error/residual.measure:0;
+  const fill=line.width/line.available;
+  if(reading==='even'){
+    const projection=Math.max(0,(fill-1+options.zone)/scale-.30);
+    return options.strength*(weights.evenFallback+weights.evenStep*loss(stepError,Math.min(options.tolerance,.005))+
+      weights.evenProjection*projection**2);
+  }
+  const targetError=fill-target(options,index,1,reading);
+  const absoluteWeight=weights.rhythmTarget+(options.anchorRhythm?weights.rhythmStep:0);
+  const edgeCost=absoluteWeight*loss(targetError,options.tolerance,options.anchorRhythm ? .60 : .18);
+  const stepCost=options.anchorRhythm?0:weights.rhythmStep*loss(stepError,options.tolerance);
+  return options.strength*(edgeCost+stepCost);
+}
+
+export function advanceRhythm(costs:RhythmCosts,line:LineMeasurement,previous:LineMeasurement|undefined,index:number,options:OptimizerOptions,profile=METRIC_PROFILE):RhythmCosts{
+  if((line.final&&!options.includeFinal)||options.strength===0||options.rhythm==='natural'&&!options.anchorRhythm)return costs;
+  const cost=(reading:RhythmReading)=>rhythmLineCost(line,previous,index,options,reading,profile);
   const first=options.rhythm==='alternating'?'short-long':'pattern';
   return [costs[0]+cost(first),costs[1]+(options.rhythm==='alternating'?cost('long-short'):0),costs[2]+(!options.anchorRhythm?cost('even'):0)];
 }

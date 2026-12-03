@@ -37,20 +37,25 @@ describe('rhythm search',()=>{
     const full=costs([100,100,99,98,98,95,98,100]);
     expect(rhythmReading(inset,options)).toBe('even');
     expect(rhythmReading(shifted,options)).toBe('pattern');
-    expect(shifted[0]).toBeCloseTo(0);
+    expect(costs([80,100,80,100])[0]).toBeCloseTo(0);
+    expect(shifted[0]).toBeGreaterThan(0);
+    expect(shifted[0]).toBeLessThan(inset[2]);
     expect(rhythmReading(full,options)).toBe('pattern');
     expect(full[2]).toBeGreaterThan(full[0]);
   });
-  it('solves a width fit inside the limits instead of only sampling fixed settings',()=>{
+  it('solves a tracking fit inside the limits before adding glyph scaling',()=>{
     const input=inputFor('aaa more words',300);
-    const options={...DEFAULTS,hyphenate:false,anchorRhythm:true,widthScale:{enabled:true,min:.98,max:1.02}};
+    const options={...DEFAULTS,hyphenate:false,anchorRhythm:true,tracking:{enabled:true,min:-6,max:6},widthScale:{enabled:true,min:.98,max:1.02}};
     const measure=(begin:number,end:number,_hyphen:boolean,style:Adjustment)=>
-      (begin===0?(end===3?297:400):100+end-begin)*style.widthScale;
+      ((begin===0?(end===3?297:400):100+end-begin)+style.tracking*.6)*style.widthScale;
     const fitted=optimize(input,options,measure)[0].lines[0];
     expect(fitted.width).toBeCloseTo(300,5);
-    expect(fitted.widthScale).toBeCloseTo(300/297,6);
-    expect(optimize(input,{...options,fitTypography:false},measure)[0].lines[0].width).toBe(297);
+    expect(fitted.tracking).toBeCloseTo(5);
+    expect(fitted.widthScale).toBe(1);
+    expect(optimize(input,{...options,widthScale:{...options.widthScale,enabled:false},fitTypography:false},measure)[0].lines[0].width).toBe(297);
     expect(optimize(input,{...options,anchorRhythm:false},measure)[0].lines[0].width).toBe(297);
+    const withoutTracking=optimize(input,{...options,tracking:{...options.tracking,enabled:false}},measure)[0];
+    expect(withoutTracking.lines.every(line=>line.widthScale===1)).toBe(true);
   });
   it('combines tracking and width scaling when either adjustment alone falls short',()=>{
     const input=inputFor('aaa more words',300);
@@ -58,8 +63,7 @@ describe('rhythm search',()=>{
     const result=optimize(input,options,(begin,end,_hyphen,style)=>
       ((begin===0?(end===3?294:400):100+end-begin)+style.tracking*.6)*style.widthScale)[0].lines[0];
     expect(result.width).toBeCloseTo(300,5);
-    expect(result.tracking).toBeGreaterThan(0);
-    expect(result.tracking).toBeLessThanOrEqual(6);
+    expect(result.tracking).toBe(6);
     expect(result.widthScale).toBeGreaterThan(1);
     expect(result.widthScale).toBeLessThanOrEqual(1.01);
   });
@@ -228,6 +232,30 @@ describe('rhythm search',()=>{
     };
     expect(best(true)).toEqual(['shipping','14 kg today']);
     expect(best(false)).toEqual(['shipping 14','kg today']);
+  });
+  it('uses a clean hyphen when the improvement to rhythm pays for it',()=>{
+    const input=inputFor('An opening Typografie makes rhythm',100,24);
+    const widths:Record<string,number>={An:19,opening:49,Typografie:22,makes:18,rhythm:22};
+    const measure=(begin:number,end:number,hyphen:boolean)=>input.text.slice(begin,end).split(' ')
+      .reduce((width,word)=>width+(widths[word]??word.length*2)+2,-2)+Number(hyphen)*2;
+    const options={...DEFAULTS,rhythm:'short-long' as const,zone:.2,preferPunctuation:false};
+    const division=input.text.indexOf('Typografie')+4;
+    const divisions=new Map([[division,true]]);
+    const allowed=optimize(input,options,measure,divisions)[0];
+    const denied=optimize(input,{...options,hyphenate:false},measure,divisions)[0];
+    expect(allowed.lines[0]).toMatchObject({text:'An opening Typo-',hyphen:true,width:82});
+    expect(denied.lines.every(line=>!line.hyphen)).toBe(true);
+    expect(allowed.score).toBeLessThan(denied.score);
+    expect(scoreLayout(denied.lines,options,input.selection,input)).toBeCloseTo(denied.score);
+  });
+  it('counts a literal hyphen toward the limit on consecutive hyphenated lines',()=>{
+    const input=inputFor('Link- abcdefghi end here',8);
+    const division=input.text.indexOf('abcdefghi')+4;
+    const divisions=new Map([[division,true]]);
+    const measure=(begin:number,end:number,hyphen:boolean)=>end-begin+Number(hyphen);
+    const unrestricted=optimize(input,DEFAULTS,measure,divisions)[0];
+    expect(unrestricted.lines.slice(0,2).map(line=>line.breakKind)).toEqual(['literal hyphen','pattern']);
+    expect(optimize(input,{...DEFAULTS,maxHyphens:1},measure,divisions)).toHaveLength(0);
   });
   it('keeps the original line count and locked paragraphs with a tight height',()=>{
     const input=inputFor('aaaa aaaa aaaa aaaa aaaa\nunchanged',14,36);

@@ -15,7 +15,6 @@ it('reaches exact pattern targets with the required tracking and keeps the origi
   const lines=rows([86,98,87,97,35]);
   lines[4].final=true;
   lines[1].hyphen=true;
-  lines[2].widthScale=1.01;
   const refined=fit(lines,'short-long')!;
   expect(refined.lines.map(line=>Math.round(line.width))).toEqual([85,100,85,100,35]);
   expect(refined.lines.map(line=>Math.round(line.tracking))).toEqual([-1,2,-2,3,0]);
@@ -23,6 +22,14 @@ it('reaches exact pattern targets with the required tracking and keeps the origi
   expect(refined.lines[4]).toBe(lines[4]);
   expect(refined.lines.map(line=>[line.end,line.next,line.hyphen,line.widthScale]))
     .toEqual(lines.map(line=>[line.end,line.next,line.hyphen,line.widthScale]));
+});
+
+it('keeps scaled lines at their tracking limit during the fixed-break pass',()=>{
+  const lines=rows([86,98,87,97]);
+  lines[2]={...lines[2],tracking:6,widthScale:1.01};
+  const refined=fit(lines,'short-long')!;
+  expect(refined.lines[2]).toBe(lines[2]);
+  expect(refined.lines.some((line,i)=>line.tracking!==lines[i].tracking)).toBe(true);
 });
 
 it('uses the least total tracking for reachable even endings',()=>{

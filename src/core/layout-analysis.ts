@@ -1,12 +1,12 @@
 import type {GeometrySource, LineMeasurement, OptimizerOptions} from '../shared/types';
 import {METRIC_PROFILE, type MetricProfile} from './metric-profile';
-import {analyzeRivers, bulgeProjection, describeDivision, divisionCost, divisionEnding, edge, edgeRelation, fragmentCost, isSingleWord, letters, paragraphCue, riverStepCost, shortEndingRatio, strandedAtEnd, strandedAtStart, wordGroupCost, type RiverPoint, type TypographyContext} from './typography';
-import {advanceRhythm,initialRhythmCosts,rhythmReading,rhythmResidual} from './rhythm';
+import {analyzeRivers, bulgeProjection, describeDivision, divisionCost, divisionEnding, edge, edgeRelation, fragmentCost, isSingleWord, letters, nearbyHyphenCost, paragraphCue, riverStepCost, shortEndingRatio, strandedAtEnd, strandedAtStart, wordGroupCost, type RiverPoint, type TypographyContext} from './typography';
+import {advanceRhythm,initialRhythmCosts,rhythmReading,rhythmResidual,target,type RhythmReading} from './rhythm';
 
 export const issueCategory = {
   short:'Contour', cut:'Contour', staircase:'Contour', even:'Contour', bulge:'Contour', rhythm:'Contour',
   ending:'Paragraphs', singleWord:'Paragraphs', paragraph:'Paragraphs', punctuation:'Word groups', tip:'Word groups', group:'Word groups',
-  hyphen:'Hyphenation', hyphens:'Hyphenation', fragment:'Hyphenation', repeated:'Hyphenation', exposedDivision:'Hyphenation',
+  hyphen:'Hyphenation', hyphens:'Hyphenation', nearbyHyphens:'Hyphenation', fragment:'Hyphenation', repeated:'Hyphenation', exposedDivision:'Hyphenation',
   gap:'Spacing', texture:'Spacing', river:'Spacing',
 } as const;
 export type LayoutIssue = keyof typeof issueCategory;
@@ -43,7 +43,7 @@ export interface LayoutReport {
   findings:LineFinding[];
   rivers:RiverPoint[][];
   summary:Record<Category,{count:number;severe:number;cost:number}>;
-  paragraphs:{paragraph:number;lines:number;minFill:number;maxFill:number;findings:number}[];
+  paragraphs:{paragraph:number;lines:number;minFill:number;maxFill:number;findings:number;rhythm?:RhythmReading}[];
   cost:number;
 }
 const median=(values:number[])=>{
@@ -53,7 +53,7 @@ const median=(values:number[])=>{
 
 export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,selection:Range,context:TypographyContext={},profile:MetricProfile=METRIC_PROFILE):LayoutReport{
   const findings:LineFinding[]=[],rivers:RiverPoint[][]=[];
-  analyzeRivers(lines,selection,rivers);
+  analyzeRivers(lines,selection,rivers,profile);
   const riverDepth=new Map<number,number>();
   for(const path of rivers)for(const item of path)riverDepth.set(item.line,Math.max(riverDepth.get(item.line)??0,path.length));
   const inside=(i:number)=>lines[i].begin>=selection.begin&&lines[i].begin<selection.end;
@@ -80,7 +80,7 @@ export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,s
     const finalAt=(i:number)=>lines[i].breakKind==='forced'?false:lines[i].final;
     const eligible=(i:number)=>i>=start&&i<end&&(options.includeFinal||!finalAt(i));
     const rhythm=options.rhythm!=='natural'||options.anchorRhythm
-      ?rhythmReading(paragraph.reduce((costs,line,index)=>advanceRhythm(costs,line,paragraph[index-1],index,options),initialRhythmCosts),options)
+      ?rhythmReading(paragraph.reduce((costs,line,index)=>advanceRhythm(costs,line,paragraph[index-1],index,options,profile),initialRhythmCosts),options)
       :undefined;
     let streak=0,flatStart=start,stepStart=start,stepDirection=0,lastEnding:string|null=null,hyphenStart=-1;
     const run=(issue:'even'|'staircase',first:number,last:number)=>{
@@ -145,6 +145,10 @@ export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,s
       };
       reports.push(report);
       if(actualHyphen)add('hyphen',i,right-5,right,{kind:kind.kind,word:kind.word??token},divisionCost(kind.kind,profile),'note',[i],'source text');
+      if(actualHyphen&&i>=start+2&&inside(i)){
+        const cost=nearbyHyphenCost(lines[i-2],prev,line,profile);
+        if(cost)add('nearbyHyphens',i,right-6,right,{middleSetbackPt:reports[i-1].edge.cut},cost,'warning',[i-2,i-1,i]);
+      }
       if(streak===1)hyphenStart=i;
       if(hyphenStart>=0&&(!streak||i===end-1)){
         const last=streak?i:i-1;
@@ -192,11 +196,13 @@ export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,s
         if(report.fit.zoneShortfall>measure*Math.max(profile.nearEdge,options.tolerance))
           add('short',i,right,rg,{shortfallPt:report.fit.zoneShortfall},0);
         if(rhythm&&options.strength>0){
-          const residual=rhythmResidual(line,i>start?prev:undefined,i-start,options,rhythm);
+          const wanted=target(options,i-start,line.available,rhythm);
+          const residual=rhythm==='even'?rhythmResidual(line,i>start?prev:undefined,i-start,options,rhythm):
+            {target:wanted,error:line.width-wanted,measure:line.available};
           const threshold=options.anchorRhythm ? .005 : rhythm==='even'?Math.min(options.tolerance,.005):Math.max(profile.nearEdge,options.tolerance);
           if(residual&&Math.abs(residual.error)/residual.measure>threshold){
             add('rhythm',i,right,line.x+residual.target,{targetPt:residual.target,errorPt:residual.error,
-              reference:options.anchorRhythm?'column edge':rhythm==='even'?'even rhythm':'previous line'},0,'note');
+              reference:rhythm==='even'?'even rhythm':'Flatterzone target'},0,'note');
           }
         }
       }
@@ -223,12 +229,12 @@ export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,s
       }
     }
     const fills=reports.slice(start,end).filter(r=>inside(r.line)).map(r=>r.fit.fill);
-    if(fills.length)paragraphs.push({paragraph:lines[start].paragraph,lines:fills.length,minFill:Math.min(...fills),maxFill:Math.max(...fills),findings:findings.length-countBefore});
+    if(fills.length)paragraphs.push({paragraph:lines[start].paragraph,lines:fills.length,minFill:Math.min(...fills),maxFill:Math.max(...fills),findings:findings.length-countBefore,rhythm});
     start=end;
   }
   for(const path of rivers){
     const first=path[0],last=path.at(-1)!;
-    const cost=options.avoidRivers?path.reduce((sum,_,i)=>sum+riverStepCost(i+1),0):0;
+    const cost=options.avoidRivers?path.reduce((sum,_,i)=>sum+riverStepCost(i+1,profile),0):0;
     add('river',first.line,first.left,first.right,{lines:path.length,driftPt:(last.left+last.right-first.left-first.right)/2,overlapPt:Math.max(0,Math.min(...path.map(p=>p.right))-Math.max(...path.map(p=>p.left)))},cost,'warning',path.map(p=>p.line),lines[first.line].gapSource??lines[first.line].geometrySource);
     const summary=paragraphs.find(p=>p.paragraph===lines[first.line].paragraph);
     if(summary)summary.findings++;

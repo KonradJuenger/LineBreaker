@@ -7,7 +7,7 @@ export const DEFAULTS: OptimizerOptions = {
   tracking: { enabled: false, min: -10, max: 10 },
   widthScale: { enabled: false, min: 0.98, max: 1.02 },
   perLine: true, explicitBreaks: false, preserveLineCount: false, allowFrameReflow: false,
-  language: 'auto', hyphenate: true, minPrefix: 3, minSuffix: 4, maxHyphens: null,
+  language: 'auto', hyphenate: true, minPrefix: 3, minSuffix: 3, maxHyphens: null,
   exceptions: {}, forbidden: [],
 };
 export function validateOptions(value: unknown): OptimizerOptions {
@@ -30,5 +30,6 @@ export function validateOptions(value: unknown): OptimizerOptions {
     if(saved[key]===undefined)saved[key]=DEFAULTS[key];
     if(typeof saved[key]!=='boolean')throw new Error(`Invalid ${key}.`);
   }
+  if(!saved.tracking.enabled)saved.widthScale.enabled=false;
   return saved;
 }

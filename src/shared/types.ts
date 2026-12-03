@@ -2,6 +2,8 @@ import type { LayoutReport } from '../core/layout-analysis';
 
 export type Rhythm = 'natural' | 'alternating' | 'short-long' | 'long-short' | 'custom';
 export type SearchMode = 'explicit' | 'implicit';
+export type RefinementStage = 1 | 2 | 3;
+export type RefinementCost = 'hyphenation' | 'tracking' | 'glyph width' | 'line count';
 export type Language = 'de' | 'en-us' | 'en-gb';
 export interface Limits { enabled: boolean; min: number; max: number }
 export interface OptimizerOptions {
@@ -52,18 +54,21 @@ export interface LineMeasurement extends Adjustment {
   available: number; x: number; y: number; height: number;
   hyphen: boolean; paragraph: number; final: boolean;
 }
+export interface ScoreBreakdown {rhythm:number;contour:number;breaks:number;adjustments:number;spacing:number;length:number}
 export interface Candidate {
   searchMode?: SearchMode;
   searchPass?: number;
   report?: LayoutReport;
+  scoreBreakdown?: ScoreBreakdown;
   breakOnly?: boolean;
-  refinement?: {originalId:string;before:number;after:number;evenFallback:boolean};
+  refinement?: {originalId:string;stage:RefinementStage;discounts:RefinementCost[];trackingFit?:{before:number;after:number;evenFallback:boolean}};
   rivers?: number;
   partial?: boolean;
   id: string; lines: LineMeasurement[]; score: number; changes: number;
   status: 'estimated' | 'verified' | 'rejected'; reason?: string; pdf?: string;
   options: OptimizerOptions;
 }
+export interface OptimizationResult {candidates:Candidate[];refinements:Candidate[]}
 export interface ApplyPatch {
   snapshotId: string; fingerprint: string; candidate: Candidate;
 }
@@ -78,8 +83,7 @@ export interface DesktopAPI {
   connect(): Promise<SessionState>;
   capture(): Promise<DocumentSnapshot>;
   demo(): Promise<DocumentSnapshot>;
-  optimize(options: OptimizerOptions, mode?: SearchMode): Promise<Candidate[]>;
-  refine(candidateId: string): Promise<Candidate | null>;
+  optimize(options: OptimizerOptions, mode?: SearchMode): Promise<OptimizationResult>;
   cancel(): Promise<void>;
   verify(candidateId: string): Promise<Candidate>;
   apply(candidateId: string): Promise<ApplyResult | ApplyRejected>;
