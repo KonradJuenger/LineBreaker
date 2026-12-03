@@ -59,10 +59,30 @@ it.skipIf(process.env.FLATTERWERK_LIVE!=='1').each([false,true])('captures, veri
     await service.client.execute(fixtureSource,{undo:id});
     expect((await service.verify(snapshot,verified!)).status).toBe('verified');
     if(!explicitBreaks){
-      const tampered={...verified!,lines:verified!.lines.map((l,i)=>i===0?{...l,width:l.width-1}:l)};
-      await expect(service.apply(snapshot,tampered)).rejects.toThrow('rolled back');
+      const differentWidths={...verified!,lines:verified!.lines.map(l=>({...l,width:l.width-3}))};
+      await service.apply(snapshot,differentWidths);
+      await service.client.execute(fixtureSource,{undo:id});
       expect((await service.verify(snapshot,verified!)).status).toBe('verified');
     }
+  }finally{if(id)await service.client.execute(fixtureSource,{close:id});service.close();}
+},90000);
+
+it.skipIf(process.env.FLATTERWERK_LIVE!=='1')('rejects native ink outside the frame even when every line break matches',async()=>{
+  const service=new AffinityService(process.cwd());let id='';
+  try{
+    await service.connect();
+    id=(await service.client.execute<{id:string}>(fixtureSource,{width:360,text:'Typography gives language a visible rhythm.'})).id;
+    const snapshot=await service.capture();
+    const original=snapshot.originalLines!;
+    const lines=original.map((line,i)=>i===0?{...line,widthScale:1.55}:line);
+    const candidate={id:'overlong',status:'estimated' as const,score:0,changes:1,options:DEFAULTS,lines};
+    const checked=await service.verify(snapshot,candidate);
+    expect(checked).toMatchObject({status:'rejected',reason:'Text extends past the right edge of its frame.'});
+    const actual=await readPdfLines(checked.pdf!,snapshot);
+    expect(actual.map(line=>line.end)).toEqual(original.map(line=>line.end));
+    expect(actual[0].width).toBeGreaterThan(snapshot.frame.width+10);
+    await expect(service.apply(snapshot,{...candidate,status:'verified'})).rejects.toThrow('Application was rolled back: Text extends past the right edge of its frame.');
+    expect((await service.capture(snapshot.target)).fingerprint).toBe(snapshot.fingerprint);
   }finally{if(id)await service.client.execute(fixtureSource,{close:id});service.close();}
 },90000);
 

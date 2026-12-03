@@ -1,8 +1,6 @@
 import type { Candidate, DocumentSnapshot, LineMeasurement } from '../shared/types';
 export interface PositionedText { str: string; width: number; height: number; transform: number[] }
 const normalized = (s: string) => s.normalize('NFKC').replaceAll('\u00ad', '').replace(/\s+/gu, '');
-// Small PDF advance differences can put an otherwise exact-fit line just past the frame edge.
-export const PDF_FRAME_WIDTH_TOLERANCE_PT = .02;
 /** Fail closed: ambiguous extraction never enables application. Coordinates are PDF points. */
 export function extractLines(items: PositionedText[], snapshot: DocumentSnapshot): LineMeasurement[] {
   const rows: PositionedText[][] = [];
@@ -46,19 +44,18 @@ export function extractLines(items: PositionedText[], snapshot: DocumentSnapshot
   if (normalized(snapshot.text.slice(cursor))) throw new Error('PDF is missing source text, possibly because of overflow.');
   return result;
 }
-export function verifyCandidate(candidate: Candidate, actual: LineMeasurement[], snapshot: DocumentSnapshot, widthTolerance = .25): Candidate {
+export function verifyCandidate(candidate: Candidate, actual: LineMeasurement[], snapshot: DocumentSnapshot): Candidate {
   const reject = (reason: string): Candidate => ({ ...candidate, status:'rejected', reason });
   if (actual.length !== candidate.lines.length) return reject('Affinity produced different line breaks.');
   for (let i=0;i<actual.length;i++) {
     const a=actual[i], planned=candidate.lines[i];
     if (a.begin!==planned.begin||a.end!==planned.end||a.hyphen!==planned.hyphen) return reject(`Affinity wrapped line ${i+1} differently.`);
-    if (Math.abs(a.width-planned.width)>widthTolerance) return reject(`Line ${i+1} differs by more than ${widthTolerance} pt.`);
     if(snapshot.frames){
       const owner=snapshot.frames.findIndex(frame=>a.y>=frame.top-.25&&a.y+a.height<=frame.top+frame.height+.25);
       if(owner<0)return reject('Candidate overflows a linked frame.');
       if(!candidate.options.allowFrameReflow&&owner!==snapshot.frames.reduce((owner,frame,index)=>frame.begin<=planned.begin?index:owner,0))return reject('Text moved to another linked frame.');
     }
-    if (a.width>a.available+PDF_FRAME_WIDTH_TOLERANCE_PT||a.y+a.height>snapshot.frame.height+.25) return reject('Candidate overflows its frame.');
+    if (a.y+a.height>snapshot.frame.height+.25) return reject('Candidate overflows its frame.');
   }
   return { ...candidate,status:'verified',lines:actual.map((line,i)=>{
     const estimated=candidate.lines[i];

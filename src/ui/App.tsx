@@ -14,6 +14,7 @@ import {IMPLICIT_HYPHEN_BUDGETS,implicitGroup,implicitReferenceOptions,implicitS
 import {VariantSettings} from './VariantSettings';
 import {ImplicitVariants,type VariantRow} from './ImplicitVariants';
 import {refinementProfile} from '../core/metric-profile';
+import {needsDarkPaper} from './specimen';
 function App() {
   const [options, setOptions] = useState(()=>{try{return validateOptions(JSON.parse(localStorage.getItem('flatterwerk.options')??'null'));}catch{return structuredClone(DEFAULTS);}}); const [snapshot, setSnapshot] = useState<DocumentSnapshot | null>(null);
   const [candidates, setCandidates] = useState<Candidate[]>([]); const [selected, setSelected] = useState(0); const [busy, setBusy] = useState(false);
@@ -53,6 +54,7 @@ function App() {
   const selectedCandidate=refinedVariant??originalVariant;
   const candidate=searching?live.candidate??selectedCandidate:selectedCandidate;
   const width=snapshot?.frame.width??270;
+  const darkPaper=useMemo(()=>snapshot?needsDarkPaper(snapshot):false,[snapshot]);
   const variantGroups=useMemo(()=>{
     const groups=new Map<string,VariantRow>(implicitSettings(DEFAULTS).map(options=>{
       const group=implicitGroup(options);
@@ -199,7 +201,7 @@ function App() {
     if(!snapshot)return <div className="empty"><p>Capture text in Affinity or open the example to get started.</p></div>;
     const pdf=showingResult?candidate?.pdf:snapshot.baselinePdf;
     const source:LineRailOptions['source']=showingResult?'Result':'Original';
-    const preview={snapshot,lines:visibleLines,options:{...(visibleCandidate?.options??candidate?.options??options),zone:options.zone},showBlocks:displayMode==='block',
+    const preview={snapshot,darkPaper,lines:visibleLines,options:{...(visibleCandidate?.options??candidate?.options??options),zone:options.zone},showBlocks:displayMode==='block',
       showAnalysis:analysisMode&&!visibleCandidate?.partial,onZoneChange:busy?undefined:changeZone,
       proof,side:visibleSide,report:visibleReport,locks:lockable?{locked,busy,toggle:toggleParagraph}:undefined,
       rail:hasLineMetrics?{visible:showLineMetrics,source,

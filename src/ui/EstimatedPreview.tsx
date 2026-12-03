@@ -10,6 +10,7 @@ import {ParagraphLocks,type ParagraphLockControls} from './ParagraphLocks';
 
 type Props = {
   snapshot:DocumentSnapshot;
+  darkPaper:boolean;
   lines?:LineMeasurement[];
   options:OptimizerOptions;
   showBlocks:boolean;
@@ -39,7 +40,7 @@ function readPreviewLines(paper:HTMLDivElement,lines:LineMeasurement[]){
 }
 
 
-export function EstimatedPreview({snapshot,lines,options,showBlocks,showAnalysis,onZoneChange,report,proof,side,rail,locks}:Props){
+export function EstimatedPreview({snapshot,darkPaper,lines,options,showBlocks,showAnalysis,onZoneChange,report,proof,side,rail,locks}:Props){
   const {width,height}=snapshot.frame;
   const ref=useRef<HTMLDivElement>(null);
   const [geometry,setGeometry]=useState<LineMeasurement[]>([]);
@@ -58,7 +59,7 @@ export function EstimatedPreview({snapshot,lines,options,showBlocks,showAnalysis
       {parts.length===1?parts[0].text:parts.map(({text,style},index)=><span key={index} style={style}>{text}</span>)}
     </span>);
   }
-  return <div ref={ref} className="paper" style={{width:width*previewScale,height:height*previewScale,'--word-block-height':wordBlockHeightEm+'em'} as CSSProperties}>
+  return <div ref={ref} className="paper" data-dark-paper={darkPaper} style={{width:width*previewScale,height:height*previewScale,'--word-block-height':wordBlockHeightEm+'em'} as CSSProperties}>
     <div className="estimated-content" role="img" aria-label={showBlocks?'Estimated word blocks':'Estimated text preview'}>
       {lines ? lines.map((line,index)=>
         <div className="line" data-paragraph={line.paragraph} key={line.begin} style={{position:'absolute',top:line.y*previewScale,left:line.x*previewScale,

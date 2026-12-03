@@ -21,6 +21,7 @@ export interface OptimizerOptions {
 export interface GlyphStyle {
   begin: number; end: number; family: string; postscript: string; style: string;
   size: number; tracking: number; scaleX: number; scaleY: number;
+  color?: {r:number;g:number;b:number;alpha:number};
   baseline?: number;
 }
 export interface ParagraphStyle {

@@ -4,6 +4,17 @@ import type {DocumentSnapshot, GlyphStyle, LineMeasurement} from '../shared/type
 export const previewScale=1.25;
 export const wordBlockHeightEm=.8;
 
+export function needsDarkPaper(snapshot:DocumentSnapshot){
+  let visible=0,light=0;
+  for(const {begin,end,color} of snapshot.glyphs){
+    if(color?.alpha===0)continue;
+    const count=snapshot.text.slice(begin,end).replace(/[\s\u00ad]/gu,'').length;
+    visible+=count;
+    if(color&&299*color.r+587*color.g+114*color.b>245_000)light+=count;
+  }
+  return light>visible/2;
+}
+
 const weights:[RegExp,number][]=[
   [/extrablack|ultrablack/,950], [/black|heavy/,900], [/extrabold|ultrabold/,800],
   [/semibold|demibold|demi/,600], [/bold/,700], [/medium/,500],
@@ -13,13 +24,15 @@ const weights:[RegExp,number][]=[
 function typography(glyph:GlyphStyle|undefined,line?:LineMeasurement):CSSProperties{
   const traits=((glyph?.style??'')+' '+(glyph?.postscript.split('-').slice(1).join('-')??'')).toLowerCase().replace(/[\s_-]+/g,'');
   const size=(glyph?.size??12)*previewScale;
+  const color=glyph?.color;
   return {
+    '--glyph-color':color&&`rgb(${color.r} ${color.g} ${color.b} / ${color.alpha/255})`,
     fontFamily:glyph?.family,
     fontWeight:weights.find(([pattern])=>pattern.test(traits))?.[1]??400,
     fontStyle:traits.includes('oblique')?'oblique':traits.includes('italic')?'italic':'normal',
     fontSize:size,
     letterSpacing:((glyph?.tracking??0)+(line?.tracking??0))/1000+'em',
-  };
+  } as CSSProperties;
 }
 
 /** Slice the source before removing discretionaries so glyph ranges stay aligned. */

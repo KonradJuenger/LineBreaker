@@ -6,7 +6,7 @@ import { readPdfLines } from './pdf';
 import { verifyCandidate } from '../core/verification';
 import {reportCandidate} from '../core/candidate-report';
 import type { Candidate, DocumentSnapshot } from '../shared/types';
-interface NativePdf {pdf:string;parts?:DocumentSnapshot['pdfParts']}
+interface NativePdf {pdf:string;parts?:DocumentSnapshot['pdfParts'];overflow?:string}
 interface Applied extends NativePdf {historyBefore:number;historyAfter:number;documentId:string;reflowBreaks:number[];text:string }
 export interface ReflowControls {hash:string;breaks:number[]}
 const textHash=(text:string)=>createHash('sha256').update(text).digest('hex');
@@ -67,11 +67,10 @@ export class AffinityService {
   async verify(snapshot:DocumentSnapshot,candidate:Candidate):Promise<Candidate>{
     const result=await this.run<NativePdf>({kind:'evaluate',snapshot,candidate,path:this.path()});
     await this.composePdf(result,snapshot);
+    if(result.overflow)return {...candidate,status:'rejected',reason:result.overflow,pdf:result.pdf};
     try{
       const actual=await readPdfLines(result.pdf,snapshot);
-      // HarfBuzz proposes breaks; native metrics replace its estimates. The
-      // final Apply check then compares Affinity against these verified widths.
-      const checked=verifyCandidate(candidate,actual,snapshot,Infinity);
+      const checked=verifyCandidate(candidate,actual,snapshot);
       return {...(checked.status==='verified'?reportCandidate(snapshot,checked):checked),pdf:result.pdf};
     }catch(error){return {...candidate,status:'rejected',reason:(error as Error).message};}
   }
@@ -82,6 +81,7 @@ export class AffinityService {
     catch(error){throw new Error(`Apply was not confirmed: ${(error as Error).message} Check Affinity before retrying; use Undo if the change was applied.`);}
     try{
       await this.composePdf(applied,snapshot);
+      if(applied.overflow)throw new Error(applied.overflow);
       const actual=await readPdfLines(applied.pdf,snapshot);
       const checked=verifyCandidate(candidate,actual,snapshot);
       if(checked.status!=='verified')throw new Error(checked.reason);

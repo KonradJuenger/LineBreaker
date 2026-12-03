@@ -4,7 +4,6 @@ import { LIVE_UPDATES_PER_SECOND, previewLimiter } from './intermediate';
 import { hyphenationWords } from './language';
 import {analyzeRivers, bulgeProjection, describeDivision, divisionCost, divisionEnding, edgeRelation, fragmentCost, inwardCut, isSingleWord, letters, nearbyHyphenCost, paragraphCue, strandedAtStart, strandedAtEnd, wordGroupCost, type TypographyContext} from './typography';
 import {METRIC_PROFILE, type MetricProfile} from './metric-profile';
-import {PDF_FRAME_WIDTH_TOLERANCE_PT} from './verification';
 import {advanceRhythm,bestRhythmCost,initialRhythmCosts,type RhythmCosts} from './rhythm';
 import {adjustments,adjustmentCost,widthFitter} from './width-fit';
 export {target} from './rhythm';
@@ -39,7 +38,7 @@ function prepareLineCost(line:LineMeasurement,options:OptimizerOptions,profile:M
   const text=line.text??'';
   const weights=profile.weights;
   const ratio=line.width/line.available;
-  const overflows=!(line.available>0)||(line.geometrySource==='native PDF'?line.width>line.available+PDF_FRAME_WIDTH_TOLERANCE_PT:ratio>1.0001);
+  const overflows=!(line.available>0)||(line.geometrySource!=='native PDF'&&ratio>1.0001);
   let contour=0,breaks=0,shortFragment=false,tinyWord=false;
   if(overflows)contour=Infinity;
   else if(!line.final||options.includeFinal){

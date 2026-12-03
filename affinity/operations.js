@@ -11,6 +11,8 @@ function flatterwerkOperation(input) {
   const { StoryBuilder } = require('/storybuilder.js');
   const { FrameTextNodeDefinition } = require('/nodes.js');
   const { CharGlyph } = require('/glyphs.js');
+  const { SolidFill } = require('/fills.js');
+  const { TextFlowOverflowState } = require('/textflow.js');
   const round = x => Math.round(x * 1000000) / 1000000;
   const eq = (a,b) => a && b && a.value === b.value;
   function signature(object) {
@@ -32,10 +34,14 @@ function flatterwerkOperation(input) {
     if (!frame) throw new Error('The captured frame was removed. Capture again.');
     return { doc, frame };
   }
+  function flowFrames(frame) {
+    const textFrame=frame.textFrameInterface;
+    return textFrame.isMultiFrameTextFlow?textFrame.textFlowNodes.slice().sort((a,b)=>a.textFrameInterface.textFlowIndex-b.textFrameInterface.textFlowIndex):[frame];
+  }
   function getSnapshot(doc, frame, chainMember=false) {
     if (!frame.isFrameTextNode) throw new Error('Select one rectangular text frame.');
-    const chain=frame.textFrameInterface.isMultiFrameTextFlow ? frame.textFrameInterface.textFlowNodes.slice().sort((a,b)=>a.textFrameInterface.textFlowIndex-b.textFrameInterface.textFlowIndex) : [frame];
-    if(chain.length>1&&!chainMember){
+    const chain=chainMember?[frame]:flowFrames(frame);
+    if(chain.length>1){
       const members=chain.map(node=>getSnapshot(doc,node,true));
       // Preview coordinates follow story order, independently of page positions.
       const first=members[0],scale=72/doc.dpi;
@@ -72,7 +78,9 @@ function flatterwerkOperation(input) {
     const glyphs = [];const languageHints=[];
     for (const run of story.getGlyphAttRunsFrom(0)) {
       const a = run.glyphAtts;
-      glyphs.push({ begin:offsets[run.begin], end:offsets[run.end], family:a.font.familyName, postscript:a.font.postscriptName, style:a.font.traitsName, size:round(a.height*scale), tracking:round(a.characterSpacing*1000),scaleX:a.scaleX,scaleY:a.scaleY });
+      const fill=a.brushFill.fill;
+      const color=fill instanceof SolidFill?fill.colour.getRGBA8(true):undefined;
+      glyphs.push({ begin:offsets[run.begin], end:offsets[run.end], family:a.font.familyName, postscript:a.font.postscriptName, style:a.font.traitsName, size:round(a.height*scale), tracking:round(a.characterSpacing*1000),scaleX:a.scaleX,scaleY:a.scaleY,color });
       const language=a.hyphenationLanguageId||a.spellingLanguageId;
       if(language)languageHints.push({begin:offsets[run.begin],end:offsets[run.end],language:String(language)});
     }
@@ -105,10 +113,25 @@ function flatterwerkOperation(input) {
   function assertSource(snapshot,doc,frame) {
     if (getSnapshot(doc,frame).fingerprint!==snapshot.fingerprint) throw new Error('The document changed. Capture again before optimizing or applying.');
   }
+  function rightInkOverhangs(doc,frame) {
+    return flowFrames(frame).map(node=>{
+      const box=node.getExactSpreadBaseBox(),ink=node.getExactSpreadVisibleBox(false,false);
+      if(!(ink.width>0&&ink.height>0))return 0;
+      // Compare native ink in points at the same precision across spread origins.
+      return Math.max(0,Math.round((ink.x+ink.width-box.x-box.width)*72/doc.dpi*1000)/1000);
+    });
+  }
+  function overflowReason(doc,frame,sourceOverhangs) {
+    const flow=frame.textFrameInterface.textFlow;
+    if(eq(flow.getOverflowInfo().state,TextFlowOverflowState.Warn))return 'Affinity reports overset text.';
+    // Preserve existing ink overhang, including optical alignment, in each frame.
+    const index=rightInkOverhangs(doc,frame).findIndex((overhang,i)=>overhang>sourceOverhangs[i]);
+    if(index>=0)return sourceOverhangs.length>1?`Text extends past the right edge of frame ${index+1}.`:'Text extends past the right edge of its frame.';
+  }
   function exportPdf(doc,frame,path) {
-    if(frame.textFrameInterface.isMultiFrameTextFlow){
+    const chain=flowFrames(frame);
+    if(chain.length>1){
       let top=0;const parts=[];
-      const chain=frame.textFrameInterface.textFlowNodes.slice().sort((a,b)=>a.textFrameInterface.textFlowIndex-b.textFrameInterface.textFlowIndex);
       for(let i=0;i<chain.length;i++){
         const node=chain[i],box=node.getSpreadBaseBox(),scale=72/doc.dpi;
         const pdf=path.replace(/\.pdf$/i,'-'+i+'.pdf');
@@ -189,8 +212,9 @@ function flatterwerkOperation(input) {
       for(const run of frame.story.getGlyphAttRunsFrom(0)) temp.formatText(StoryDelta.createFromGlyphAtts(run.glyphAtts),select(temp,target,run.begin,run.end));
       for(const run of frame.story.getParagraphAttRunsFrom(0)) temp.formatText(StoryDelta.createFromParagraphAtts(run.paragraphAtts),select(temp,target,run.begin,run.end));
       if(candidate)patch(temp,target,snapshot,candidate);
+      const overflow=candidate?overflowReason(temp,target,rightInkOverhangs(doc,frame)):undefined;
       exportPdf(temp,target,path);
-      return {pdf:path,parts:input.exportParts};
+      return {pdf:path,parts:input.exportParts,overflow};
     } finally { temp.close(); }
   }
   if(input.kind==='environment') return {desktop:Application.userDesktopPath,version:'3.3',presets:FileExportOptions.allPresetNames};
@@ -240,7 +264,8 @@ function flatterwerkOperation(input) {
     const spread=frame.textFrameInterface.spreadNode;
     if(!spread.isSameNode(doc.currentSpread))doc.executeCommand(DocumentCommand.createSetCurrentSpread(spread));
     const history=doc.history.position;
-    try {const reflowBreaks=patch(doc,frame,input.snapshot,input.candidate);exportPdf(doc,frame,input.path);return {pdf:input.path,parts:input.exportParts,historyBefore:history,historyAfter:doc.history.position,documentId:doc.sessionUuid,reflowBreaks,text:getSnapshot(doc,frame).text};}
+    const sourceOverhangs=rightInkOverhangs(doc,frame);
+    try {const reflowBreaks=patch(doc,frame,input.snapshot,input.candidate);const overflow=overflowReason(doc,frame,sourceOverhangs);exportPdf(doc,frame,input.path);return {pdf:input.path,parts:input.exportParts,overflow,historyBefore:history,historyAfter:doc.history.position,documentId:doc.sessionUuid,reflowBreaks,text:getSnapshot(doc,frame).text};}
     catch(error){if(doc.history.position===history+1)doc.history.undo();throw error;}
   }
   if(input.kind==='rollback') {

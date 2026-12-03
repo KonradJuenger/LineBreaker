@@ -89,7 +89,7 @@ HarfBuzz measures text from local font files. The search analyzes shortlisted la
 
 Verify and Apply check only the selected variant in a temporary Affinity document. PDF.js reads the resulting line boundaries and widths and renders the native preview with embedded fonts. A successful check is reused when applying a verified variant. If Affinity wraps the text differently, the rejected estimate stays available for comparison and you can try another variant.
 
-After Apply, the app checks that the result preserves verified line boundaries, matches widths within 0.25 pt, and fits the frame. Frame-width checks allow 0.02 pt for small PDF measurement differences. A failed check triggers a rollback. A fingerprint of source text, formatting and geometry prevents applying a result to a changed document.
+Both checks compare line breaks by source character positions and ask Affinity whether the text is overset. The app checks Affinity's glyph outlines for new right-edge overhang, preserving any overhang present in the source frame. PDF export can round tracking, so the app uses PDF widths for preview and analysis. A failed check after Apply triggers a rollback. A fingerprint of source text, formatting and geometry prevents applying a result to a changed document.
 
 ## Current limits
 

@@ -12,6 +12,7 @@ import {ParagraphLocks,type ParagraphLockControls} from './ParagraphLocks';
 type Props = {
   file:string;
   snapshot:DocumentSnapshot;
+  darkPaper:boolean;
   lines?:LineMeasurement[];
   options:OptimizerOptions;
   showBlocks:boolean;
@@ -24,7 +25,7 @@ type Props = {
   locks?:ParagraphLockControls;
 };
 
-export function PdfPreview({file,snapshot,lines,options,showBlocks,showAnalysis,onZoneChange,report,proof,side,rail,locks}:Props) {
+export function PdfPreview({file,snapshot,darkPaper,lines,options,showBlocks,showAnalysis,onZoneChange,report,proof,side,rail,locks}:Props) {
   const {width,height}=snapshot.frame;
   const ref=useRef<HTMLCanvasElement>(null);
   const blocks=useRef<HTMLCanvasElement>(null);
@@ -56,7 +57,7 @@ export function PdfPreview({file,snapshot,lines,options,showBlocks,showAnalysis,
       const frameWidth=width*previewScale,frameHeight=height*previewScale;
       canvas.width=Math.ceil(frameWidth*ratio);canvas.height=Math.ceil(frameHeight*ratio);
       canvas.style.width=`${frameWidth}px`;canvas.style.height=`${frameHeight}px`;
-      const task=page.render({canvas,viewport,transform:[ratio,0,0,ratio,0,0],background:'#ffffff'});
+      const task=page.render({canvas,viewport,transform:[ratio,0,0,ratio,0,0],background:darkPaper?'#000000':'#ffffff'});
       destroy=()=>{task.cancel();void pdf.destroy();};
       await task.promise;
       canvas.dataset.rendered='true';
@@ -66,7 +67,7 @@ export function PdfPreview({file,snapshot,lines,options,showBlocks,showAnalysis,
       const ctx=layer.getContext('2d');
       if(!ctx)return;
       ctx.scale(ratio,ratio);
-      ctx.fillStyle='#000';
+      ctx.fillStyle=darkPaper?'#fff':'#000';
       let firstBaseline=Infinity;
       for(const item of content.items){
         if(!('str' in item)||!item.str)continue;
@@ -88,14 +89,14 @@ export function PdfPreview({file,snapshot,lines,options,showBlocks,showAnalysis,
     }
     void render().catch(e=>{if(!disposed)setError(`Preview unavailable: ${e instanceof Error?e.message:String(e)}`);});
     return()=>{disposed=true;destroy?.();};
-  },[file,width,height]);
+  },[file,width,height,darkPaper]);
   const ready=showAnalysis&&geometry?.file===file?geometry:null;
   const analysis=showAnalysis&&lines?.length?(report??analyzeLayout(lines,options,snapshot.selection,snapshot)):null;
   const selection=proof.selection;
   useEffect(()=>{
     if(ready&&selection?.side===side)paper.current?.querySelector('[data-proof-line]')?.scrollIntoView({block:'nearest'});
   },[ready,selection,side]);
-  return <div ref={paper} className="paper native-paper" style={{width:width*previewScale,height:height*previewScale}}>
+  return <div ref={paper} className="paper native-paper" data-dark-paper={darkPaper} style={{width:width*previewScale,height:height*previewScale}}>
       <canvas ref={ref} aria-label="Affinity-rendered text preview" role="img" style={{visibility:showBlocks?'hidden':undefined}}/>
       <canvas ref={blocks} className="word-blocks" role="img" aria-label="Affinity word blocks" hidden={!showBlocks}/>
       {ready&&analysis&&lines&&<AnalysisMarks analysis={analysis} lines={lines} baselineOffset={ready.baseline} xOffset={ready.xOffset} side={side} proof={proof}/>}
