@@ -38,12 +38,12 @@ function App() {
   });
   useEffect(()=>{localStorage.setItem('linebreaker.previewMode',previewMode);},[previewMode]);
   useEffect(()=>{localStorage.setItem('linebreaker.showLineMetrics',showLineMetrics?'on':'off');},[showLineMetrics]);
-  const [status, setStatus] = useState(''); const [connected,setConnected]=useState(false);
+  const [status, setStatus] = useState<string|SearchTelemetry>(''); const [connected,setConnected]=useState(false);
   const update = <K extends keyof OptimizerOptions>(key: K, value: OptimizerOptions[K]) => {
     setOptions(current=>({...current,[key]:value}));
     if(candidates.length)setStatus('Optimize again to use the new settings.');
   };
-  useEffect(() => { window.flatterwerk.state().then(s => { setSnapshot(current=>current??s.snapshot); setConnected(s.connected); }).catch(e => setStatus(String(e))); const stopProgress=window.flatterwerk.onProgress(p => {setStatus(p.stats?`${p.stats.phase} · line ${Math.max(1,p.stats.line)} · ${p.stats.visited}/${p.stats.total} characters`:p.stage);if(p.stats)setStats(p.stats);});const stopConnection=window.flatterwerk.onConnection(setConnected);const stopCandidates=window.flatterwerk.onCandidates(([candidate])=>{
+  useEffect(() => { window.flatterwerk.state().then(s => { setSnapshot(current=>current??s.snapshot); setConnected(s.connected); }).catch(e => setStatus(String(e))); const stopProgress=window.flatterwerk.onProgress(p => {setStatus(p.stats??p.stage);if(p.stats)setStats(p.stats);});const stopConnection=window.flatterwerk.onConnection(setConnected);const stopCandidates=window.flatterwerk.onCandidates(([candidate])=>{
     setLive(current=>current.paused?current:{candidate,paused:false});
   });return()=>{stopProgress();stopConnection();stopCandidates();}; }, []);
   useEffect(()=>{localStorage.setItem('flatterwerk.options',JSON.stringify(options));},[options]);
@@ -101,6 +101,9 @@ function App() {
   const lockable=showingResult&&!searching&&!visibleCandidate?.partial&&snapshot?.paragraphs.some(paragraph=>
     paragraph.begin>=snapshot.selection.begin&&paragraph.end<=snapshot.selection.end&&snapshot.text.slice(paragraph.begin,paragraph.end).trim());
   const verifying=busy&&status==='Verifying in Affinity…';
+  const activeStatus=searching||verifying;
+  const statusMessage=typeof status==='string'?status||(!candidates.length&&snapshot?'Optimize to compare layouts with different permissions.':''):status.phase;
+  const statusDetail=typeof status==='string'?null:`Line ${Math.max(1,status.line)} · ${status.visited}/${status.total} characters`;
   const canVerify=Boolean(snapshot&&!snapshot.demo&&candidate&&!candidate.partial&&candidate.status==='estimated'&&!busy&&!searching);
   const canApply=Boolean(snapshot&&!snapshot.demo&&candidate&&!candidate.partial&&candidate.status!=='rejected'&&!busy&&!searching);
   function loadSnapshot(next:DocumentSnapshot|null){
@@ -287,10 +290,12 @@ function App() {
           <ImplicitVariants rows={visibleGroups} candidates={candidates} selected={selected} stage={activeStage}
             busy={busy} unavailable={unavailable} choose={chooseVariant} refine={refineVariant} stagesFor={stagesFor}/>
         </div>
-        <div className="variant-status">
-          {(searching||verifying)&&<span className="search-activity" role="progressbar"
+        <div className="variant-status" data-active={activeStatus}>
+          {activeStatus&&<span className="search-activity" role="progressbar"
             aria-label={verifying?'Verification in progress':'Search in progress'}/>}
-          <p className="app-status" role="status">{status||(!candidates.length&&snapshot?'Optimize to compare layouts with different permissions.':'')}</p>
+          <p className="app-status" role="status" title={activeStatus?[statusMessage,statusDetail].filter(Boolean).join('\n'):undefined}>
+            {statusDetail?<><span>{statusMessage}</span><span>{statusDetail}</span></>:statusMessage}
+          </p>
           {snapshot?.name&&<span className="document-name" title={snapshot.name}>{snapshot.name}</span>}
         </div>
         <div className="solution-actions" role="group" aria-label="Layout actions">

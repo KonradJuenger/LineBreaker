@@ -82,13 +82,16 @@ details[open] > summary { margin-bottom: 8px; }
 .variant-budget-options button[aria-pressed=true] { color: #fff; background: #202020; }
 .variant-budget-options button:focus-visible { z-index: 1; }
 .variant-status {
-  min-height: 32px; padding: 5px 18px 8px;
+  font-size: 11px; line-height: 1.4;
+  padding: 5px 18px 8px;
   display: flex; align-items: center; gap: 10px;
 }
 .solution-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 18px 10px; }
 .solution-readouts { padding: 0 18px 18px; }
-.app-status { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
-.document-name { margin-left: auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); }
+.app-status { flex: 1; min-width: 0; min-height: 2lh; margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.variant-status[data-active=true] .app-status { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.app-status span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.document-name { max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .preview-panel { container-type: inline-size; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .preview-heading {
   background: #fff; border-bottom: var(--rule); display: flex; justify-content: space-between;

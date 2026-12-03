@@ -2,7 +2,11 @@ import {test,expect,_electron as electron} from '@playwright/test';
 import type {Candidate} from '../../src/shared/types';
 
 declare global {
-  interface Window { liveFrames:Candidate[]; searchStages:string[] }
+  interface Window {
+    liveFrames:Candidate[];
+    searchStages:string[];
+    searchLayout:{height:number;actionsTop:number;hasCounters:boolean}[];
+  }
 }
 
 test('compares implicit variants beside the text and keeps locked paragraphs through changes',async({},testInfo)=>{
@@ -61,10 +65,22 @@ test('compares implicit variants beside the text and keeps locked paragraphs thr
     await variants.getByLabel('Rhythm',{exact:true}).selectOption('alternating');
     await variants.getByLabel('Flatterzone',{exact:true}).fill('20');
     await expect(variants.getByLabel('Flatterzone millimeters')).toHaveValue('26.1');
+    await page.setViewportSize({width:1050,height:950});
     await page.evaluate(()=>{
       window.liveFrames=[];window.searchStages=[];
       window.flatterwerk.onProgress(update=>window.searchStages.push(update.stage));
       window.flatterwerk.onCandidates(([candidate])=>window.liveFrames.push(candidate));
+      const panel=document.querySelector('.variant-panel')!;
+      const row=document.querySelector('.variant-status')!;
+      const actions=document.querySelector('.solution-actions')!;
+      const sample=()=>{
+        const actionsTop=actions.getBoundingClientRect().top-panel.getBoundingClientRect().top+panel.scrollTop;
+        window.searchLayout.push({height:row.getBoundingClientRect().height,actionsTop,
+          hasCounters:/\d+\/\d+ characters/.test(row.textContent??'')});
+      };
+      window.searchLayout=[];
+      new MutationObserver(sample).observe(row,{attributes:true,childList:true,subtree:true,characterData:true});
+      sample();
     });
     await optimize.click();
     const pausePreview=preview.getByRole('button',{name:'Pause preview'});
@@ -78,6 +94,10 @@ test('compares implicit variants beside the text and keeps locked paragraphs thr
     expect(await paper.locator('.line').allTextContents()).toEqual(frozen);
     await preview.getByRole('button',{name:'Resume preview'}).click();
     await expect(page.getByRole('status')).toContainText('estimated candidates',{timeout:60000});
+    const searchLayout=await page.evaluate(()=>window.searchLayout);
+    expect(searchLayout.some(sample=>sample.hasCounters)).toBe(true);
+    expect(searchLayout.every(sample=>sample.height===searchLayout[0].height&&sample.actionsTop===searchLayout[0].actionsTop)).toBe(true);
+    await page.setViewportSize({width:1440,height:950});
     await expect(text).toHaveAttribute('aria-pressed','true');
     await expect(preview.getByRole('region',{name:'Result line metrics'}).getByRole('button').first()).toBeVisible();
     const phases=await page.evaluate(()=>window.searchStages);
