@@ -2,7 +2,9 @@ import { expect, it } from 'vitest';
 import { AffinityService } from '../src/desktop/affinity-service';
 import { makeMeasure } from '../src/desktop/shaping';
 import { optimize } from '../src/core/search';
+import { withParagraphLocks } from '../src/core/paragraph-locks';
 import { DEFAULTS } from '../src/shared/options';
+import type { Candidate } from '../src/shared/types';
 import { join } from 'node:path';
 
 import { fixtureSource } from './affinity-fixture';
@@ -82,6 +84,36 @@ it.skipIf(process.env.FLATTERWERK_LIVE!=='1')('rejects native ink outside the fr
     expect(actual.map(line=>line.end)).toEqual(original.map(line=>line.end));
     expect(actual[0].width).toBeGreaterThan(snapshot.frame.width+10);
     await expect(service.apply(snapshot,{...candidate,status:'verified'})).rejects.toThrow('Application was rolled back: Text extends past the right edge of its frame.');
+    expect((await service.capture(snapshot.target)).fingerprint).toBe(snapshot.fingerprint);
+  }finally{if(id)await service.client.execute(fixtureSource,{close:id});service.close();}
+},90000);
+
+it.skipIf(process.env.FLATTERWERK_LIVE!=='1')('verifies mixed paragraph locks with existing discretionary hyphens',async()=>{
+  const service=new AffinityService(process.cwd());let id='';
+  const first='Typography gives language sur\u00adveillance-style imagery.';
+  const second='Our cameras record ambi\u00adguity and visible rhythms.';
+  const text=[first,second,first].join('\n');
+  try{
+    await service.connect();id=(await service.client.execute<{id:string}>(fixtureSource,{width:750,text})).id;
+    const snapshot=await service.capture(undefined,{first:0,last:1});
+    const original=snapshot.originalLines!;
+    expect(original[0]).toMatchObject({end:first.indexOf('\u00ad'),hyphen:true});
+    const wordEnd=first.indexOf(' sur');
+    const chosenHyphen=text.indexOf('\u00ad',snapshot.paragraphs[1].begin);
+    const locks=new Map([
+      [0,[{...original[0],end:wordEnd,next:wordEnd+1,hyphen:false,tracking:-6},
+        {...original[1],begin:wordEnd+1,tracking:6}]],
+      [1,[{...original[2],end:chosenHyphen,next:chosenHyphen+1,hyphen:true,tracking:4},
+        {...original[3],begin:chosenHyphen+1,tracking:-4}]],
+    ]);
+    const base:Candidate={id:'mixed-locks',lines:original,score:0,changes:0,status:'estimated',options:DEFAULTS};
+    const candidate=withParagraphLocks(snapshot,base,locks)!;
+    const checked=await service.verify(snapshot,candidate);
+    expect(checked).toMatchObject({status:'verified'});
+    expect(checked.lines.slice(0,4).map(line=>line.tracking)).toEqual([-6,6,4,-4]);
+    await service.apply(snapshot,checked);
+    expect((await service.capture(snapshot.target)).text).toBe([first.replace('\u00ad',''),second,first].join('\n'));
+    await service.client.execute(fixtureSource,{undo:id});
     expect((await service.capture(snapshot.target)).fingerprint).toBe(snapshot.fingerprint);
   }finally{if(id)await service.client.execute(fixtureSource,{close:id});service.close();}
 },90000);

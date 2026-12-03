@@ -161,13 +161,13 @@ function flatterwerkOperation(input) {
   }
   function patch(doc,frame,snapshot,candidate) {
     const builder=CompoundCommandBuilder.create(); const story=frame.story;
+    const lines=candidate.lines.filter(line=>line.begin>=snapshot.selection.begin&&line.begin<snapshot.selection.end);
     const edits=[];
     const retained=(snapshot.reflowBreaks||[]).filter(pos=>pos<snapshot.selection.begin||pos>=snapshot.selection.end);
     for(const pos of snapshot.reflowBreaks||[])if(pos>=snapshot.selection.begin&&pos<snapshot.selection.end)builder.addCommand(DocumentCommand.createSetText(select(doc,frame,snapshot.positions[pos],snapshot.positions[pos+1]),' '));
     builder.addCommand(DocumentCommand.createFormatText(select(doc,frame,snapshot.positions[snapshot.selection.begin],snapshot.positions[snapshot.selection.end]),StoryDelta.createIsNoBreak(false)));
     // Keep source attributes; override only explicitly permitted dimensions.
-    for(const line of candidate.lines) {
-      if(line.begin<snapshot.selection.begin||line.begin>=snapshot.selection.end)continue;
+    for(const line of lines) {
       for(const run of story.getGlyphAttRunsFrom(snapshot.positions[line.begin])) {
         const begin=Math.max(run.begin,snapshot.positions[line.begin]),end=Math.min(run.end,snapshot.positions[line.end]);
         if(begin>=end)break;
@@ -180,15 +180,24 @@ function flatterwerkOperation(input) {
       }
     }
     builder.addCommand(DocumentCommand.createFormatText(select(doc,frame,snapshot.positions[snapshot.selection.begin],snapshot.positions[snapshot.selection.end]),StoryDelta.createIsAutoHyphenate(false)));
-    for(const line of [...candidate.lines].reverse()) {
-      if(line.begin<snapshot.selection.begin||line.begin>=snapshot.selection.end)continue;
-      if(line.final||line.end>=snapshot.text.length)continue;
-      if(line.hyphen) {
-        const pos=snapshot.positions[line.end];
-        if(snapshot.text[line.end]!=='\u00ad'){builder.addCommand(DocumentCommand.createInsertGlyph(select(doc,frame,pos,pos),CharGlyph.create(0x00ad)));edits.push({start:line.end,delta:1,break:false});}
-        builder.addCommand(DocumentCommand.createFormatText(select(doc,frame,pos,pos+1),StoryDelta.createIsNoBreak(false)));
+    for(const line of [...lines].reverse()) {
+      if(!line.final&&line.end<snapshot.text.length){
+        if(line.hyphen) {
+          const pos=snapshot.positions[line.end];
+          if(snapshot.text[line.end]!=='\u00ad'){builder.addCommand(DocumentCommand.createInsertGlyph(select(doc,frame,pos,pos),CharGlyph.create(0x00ad)));edits.push({start:line.end,delta:1,break:false});}
+          builder.addCommand(DocumentCommand.createFormatText(select(doc,frame,pos,pos+1),StoryDelta.createIsNoBreak(false)));
+        }else if(candidate.options.explicitBreaks){
+          builder.addCommand(DocumentCommand.createSetText(select(doc,frame,snapshot.positions[line.end],snapshot.positions[line.next]),'\u2028'));
+          edits.push({start:line.end,delta:1-(line.next-line.end),break:true});
+        }
       }
-      if(candidate.options.explicitBreaks&&!line.hyphen){builder.addCommand(DocumentCommand.createSetText(select(doc,frame,snapshot.positions[line.end],snapshot.positions[line.next]),'\u2028'));edits.push({start:line.end,delta:1-(line.next-line.end),break:true});}
+      // Affinity can use a soft hyphen even inside a fragment marked No Break.
+      // Keep the chosen line-ending hyphen and remove competing marks inside the line.
+      for(let pos=line.end-1;pos>=line.begin;pos--){
+        if(snapshot.text[pos]!=='\u00ad')continue;
+        builder.addCommand(DocumentCommand.createSetText(select(doc,frame,snapshot.positions[pos],snapshot.positions[pos+1]),''));
+        edits.push({start:pos,delta:-1,break:false});
+      }
     }
     doc.executeCommand(builder.createCommand());
     const shift=pos=>edits.filter(e=>e.start<pos).reduce((sum,e)=>sum+e.delta,0);
