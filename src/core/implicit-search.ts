@@ -1,6 +1,6 @@
 import {DEFAULTS} from '../shared/options';
 import type {Candidate, DocumentSnapshot, OptimizerOptions} from '../shared/types';
-import {layoutKey} from './diversity';
+import {compositionKey,layoutKey} from './diversity';
 import {paragraphHyphenCounts} from './typography';
 import {scalingAllowed} from './width-fit';
 
@@ -32,6 +32,26 @@ export function implicitGroup(options:OptimizerOptions){
     order:Number(wider)*100+names.length*10+permissions.reduce((sum,allowed,index)=>sum+(allowed?1<<index:0),0),
     wider,
   };
+}
+
+export function uniqueGraphLayouts<T extends {candidate:Candidate}>(entries:T[],frames?:DocumentSnapshot['frames']){
+  const layouts=new Map<string,T>();
+  function compare(a:Candidate,b:Candidate){
+    const reading=a.comparison!.reading-b.comparison!.reading;
+    if(Math.abs(reading)>1e-6)return reading;
+    return implicitGroup(a.options).order-implicitGroup(b.options).order||
+      (a.options.maxHyphensPerParagraph??Infinity)-(b.options.maxHyphensPerParagraph??Infinity)||
+      (a.refinement?.stage??0)-(b.refinement?.stage??0)||
+      Number(b.status==='verified')-Number(a.status==='verified')||Number(!!a.graphOnly)-Number(!!b.graphOnly);
+  }
+  for(const entry of entries){
+    const {candidate}=entry;
+    if(candidate.status==='rejected'||!candidate.comparison||
+      !Number.isFinite(candidate.comparison.visual)||!Number.isFinite(candidate.comparison.reading))continue;
+    const key=compositionKey(candidate,frames),prior=layouts.get(key);
+    if(!prior||compare(candidate,prior.candidate)<0)layouts.set(key,entry);
+  }
+  return layouts;
 }
 
 /** Automatic searches share the reader's intent and a common ranking target. */

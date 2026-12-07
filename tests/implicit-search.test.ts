@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {groupImplicitCandidates,IMPLICIT_HYPHEN_BUDGETS,implicitGroup,implicitSettings,selectImplicitCandidates,showsHyphenBudget} from '../src/core/implicit-search';
+import {groupImplicitCandidates,IMPLICIT_HYPHEN_BUDGETS,implicitGroup,implicitSettings,selectImplicitCandidates,showsHyphenBudget,uniqueGraphLayouts} from '../src/core/implicit-search';
 import {DEFAULTS} from '../src/shared/options';
 import type {Candidate,LineMeasurement,OptimizerOptions} from '../src/shared/types';
 
@@ -64,6 +64,22 @@ it('retains four additional distinct wraps for Graph without changing the Grid s
   const graph=groupImplicitCandidates([...candidates,{...candidates[4],id:'duplicate'}],scope,[options],true);
   expect(graph.filter(candidate=>!candidate.graphOnly)).toEqual(groupImplicitCandidates(candidates,scope,[options]));
   expect(graph.filter(candidate=>candidate.graphOnly).map(candidate=>candidate.id)).toEqual(['4','5','6','7']);
+});
+
+it('plots one representative for equivalent results while retaining changes to typography and frame placement',()=>{
+  const line={begin:0,end:10,next:11,y:0,hyphen:false,tracking:0,widthScale:1} as LineMeasurement;
+  const strict:Candidate={id:'strict',options:{...DEFAULTS,hyphenate:false},score:5,changes:0,status:'estimated',
+    lines:[line],comparison:{reading:0,visual:5,hyphens:0,tracking:0,scaling:0}};
+  const wide={...strict,id:'wide',score:4,options:{...DEFAULTS,tracking:{enabled:true,min:-10,max:10}}};
+  const refined={...strict,id:'strict+',score:3,refinement:{originalId:'strict',stage:1,discounts:['line count']}} as Candidate;
+  const verified={...wide,id:'verified',status:'verified',lines:[{...line,y:.2,width:95}]} as Candidate;
+  const tracked={...wide,id:'tracked',lines:[{...line,tracking:2}]};
+  const moved={...strict,id:'moved',lines:[{...line,y:120}]};
+  const rejected={...strict,id:'rejected',status:'rejected'} as Candidate;
+  const frames=[0,120].map(top=>({nodeId:String(top),top,begin:0,width:100,height:100}));
+  const unique=(candidates:Candidate[])=>[...uniqueGraphLayouts(candidates.map(candidate=>({candidate})),frames).values()].map(entry=>entry.candidate.id);
+  expect(unique([wide,refined,tracked,moved,verified,strict,rejected])).toEqual(['strict','tracked','moved']);
+  expect(unique([wide,{...strict,comparison:{...strict.comparison!,reading:1}}])).toEqual(['wide']);
 });
 
 it('keeps scaling at the tracking limit even when sharing layouts between rows',()=>{

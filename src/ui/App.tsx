@@ -333,7 +333,7 @@ function App() {
             {originalVariant?.graphOnly&&<p className="graph-only-selection">Current layout selected in Graph.</p>}
             <ImplicitVariants rows={visibleGroups} candidates={candidates} selected={selected} stage={activeStage}
               busy={busy} unavailable={unavailable} choose={chooseVariant} refine={refineVariant} stagesFor={stagesFor}/>
-          </>:<VariantGraph entries={graphEntries} selected={selectedCandidate} busy={busy}
+          </>:<VariantGraph entries={graphEntries} frames={snapshot?.frames} selected={selectedCandidate} busy={busy}
             choose={chooseGraphVariant}
             inspect={entry=>{
               setPreviewMode('analysis');setPreviewSide('Variant');

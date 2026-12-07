@@ -15,6 +15,27 @@ export function target(options:OptimizerOptions,index:number,width:number,phase:
   return width*(length==='short'?1-options.zone:length==='medium'?1-options.zone/2:1);
 }
 
+/** Root-mean-square miss from the requested edges, in percent of line measure. */
+export function patternError(lines:LineMeasurement[],options:OptimizerOptions,selection:{begin:number;end:number}){
+  let total=0,count=0;
+  for(let start=0;start<lines.length;){
+    let end=start,first=0,second=0;
+    while(end<lines.length&&lines[end].paragraph===lines[start].paragraph){
+      const line=lines[end],index=end-start;
+      end++;
+      if(line.begin<selection.begin||line.begin>=selection.end||(!options.includeFinal&&line.final&&line.breakKind!=='forced'))continue;
+      if(!(line.available>0))return Infinity;
+      const fill=line.width/line.available;
+      first+=(fill-target(options,index,1,options.rhythm==='alternating'?'short-long':'pattern'))**2;
+      if(options.rhythm==='alternating')second+=(fill-target(options,index,1,'long-short'))**2;
+      count++;
+    }
+    total+=options.rhythm==='alternating'?Math.min(first,second):first;
+    start=end;
+  }
+  return count?100*Math.sqrt(total/count):0;
+}
+
 export function rhythmResidual(line:LineMeasurement,previous:LineMeasurement|undefined,index:number,options:OptimizerOptions,reading:RhythmReading){
   const wanted=options.rhythm==='natural'?1:target(options,index,1,reading);
   if(options.anchorRhythm){

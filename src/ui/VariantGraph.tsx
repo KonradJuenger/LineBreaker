@@ -1,6 +1,7 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState,type CSSProperties,type KeyboardEvent,type PointerEvent} from 'react';
-import type {Candidate,RefinementStage} from '../shared/types';
-import {implicitGroup} from '../core/implicit-search';
+import type {Candidate,DocumentSnapshot,RefinementStage} from '../shared/types';
+import {implicitGroup,uniqueGraphLayouts} from '../core/implicit-search';
+import {compositionKey} from '../core/diversity';
 import {fitGraphLabels,graphMarkerHeight,spreadGraphPoints} from './graph-placement';
 
 const shapes=['Square','Triangle','Diamond','Octagon'] as const;
@@ -44,7 +45,7 @@ function Glyph({shape,hyphen=false}:{shape:number;hyphen?:boolean}){
 export type GraphEntry={candidate:Candidate;base:Candidate;index:number};
 type Axis='reading'|'changes';
 
-export function VariantGraph({entries,selected,busy,choose,inspect}:{entries:GraphEntry[];selected?:Candidate;busy:boolean;
+export function VariantGraph({entries,frames,selected,busy,choose,inspect}:{entries:GraphEntry[];frames?:DocumentSnapshot['frames'];selected?:Candidate;busy:boolean;
   choose:(index:number,stage?:RefinementStage)=>void;inspect:(candidate:Candidate)=>void}){
   const [axis,setAxis]=useState<Axis>('reading');
   const [size,setSize]=useState({width:400,height:270,pixelWidth:0,pixelHeight:0});
@@ -71,21 +72,23 @@ export function VariantGraph({entries,selected,busy,choose,inspect}:{entries:Gra
     observer.observe(element,{box:'device-pixel-content-box'});
     return ()=>observer.disconnect();
   },[]);
-  const ranked=useMemo(()=>entries.flatMap(entry=>{
-    const stats=entry.candidate.comparison;
-    if(!stats||!Number.isFinite(stats.visual)||entry.candidate.status==='rejected')return [];
-    const group=implicitGroup(entry.base.options);
-    const shape=group.wider?3:entry.base.options.widthScale.enabled?2:entry.base.options.tracking.enabled?1:0;
+  const layouts=useMemo(()=>uniqueGraphLayouts(entries,frames),[entries,frames]);
+  const activeId=selected&&selected.status!=='rejected'?layouts.get(compositionKey(selected,frames))?.candidate.id:undefined;
+  const ranked=useMemo(()=>[...layouts.values()].map(entry=>{
+    const {options}=entry.candidate;
+    const stats=entry.candidate.comparison!;
+    const group=implicitGroup(options);
+    const shape=group.wider?3:options.widthScale.enabled?2:options.tracking.enabled?1:0;
     const changes=stats.scaling>.0001?3:stats.tracking>.0001?2:stats.hyphens?1:0;
-    return [{...entry,stats,group,shape,value:axis==='reading'?stats.reading:changes}];
-  }),[entries,axis]);
+    return {...entry,stats,group,shape,value:axis==='reading'?stats.reading:changes};
+  }),[layouts,axis]);
   const maximum=(n:number)=>Math.max(1,Math.ceil(n*2)/2);
   const maxY=maximum(Math.max(0,...ranked.map(point=>point.stats.visual)));
   const maxX=axis==='changes'?3:maximum(Math.max(0,...ranked.map(point=>point.value)));
   const graphX=(x:number)=>9+x/maxX*82;
   const graphY=(y:number)=>9+y/maxY*80;
   const [view,setView]=useState<View>(()=>{
-    const active=ranked.find(point=>point.candidate.id===selected?.id);
+    const active=ranked.find(point=>point.candidate.id===activeId);
     return active?{zoom:focusZoom,x:graphX(active.value),y:graphY(active.stats.visual)}:fullView;
   });
   useEffect(()=>{
@@ -120,7 +123,7 @@ export function VariantGraph({entries,selected,busy,choose,inspect}:{entries:Gra
   const minHeight=Math.ceil((ranked.length+3)/Math.max(1,Math.floor(size.width/markerWidth)))*graphMarkerHeight;
   const height=Math.max(size.height,minHeight);
   const points=frontier.map(point=>({...point,x:screenX(point.value)*size.width/100,y:screenY(point.stats.visual)*height/100}));
-  const current=points.find(point=>point.candidate.id===selected?.id);
+  const current=points.find(point=>point.candidate.id===activeId);
   const centered=zoom===focusZoom&&current&&Math.abs(current.x-size.width/2)<.01&&Math.abs(current.y-height/2)<.01?current:undefined;
   const positioned=spreadGraphPoints(points.filter(point=>point.x>=0&&point.x<=size.width&&point.y>=0&&point.y<=height),
     size.width,height,markerWidth,spread,centered);
@@ -129,7 +132,7 @@ export function VariantGraph({entries,selected,busy,choose,inspect}:{entries:Gra
   const buttonWidth=detailed?markerWidth:glyphSize;
   const buttonHeight=detailed?graphMarkerHeight:glyphSize;
   const popupPoint=positioned.find(({point})=>point.candidate.id===(hovered??focused))
-    ??positioned.find(({point})=>point.candidate.id===selected?.id);
+    ??positioned.find(({point})=>point.candidate.id===activeId);
   const popup=!busy&&!panning&&popupPoint?.point.candidate.id!==dismissed?popupPoint:undefined;
   const separated=positioned.filter(mark=>Math.hypot(mark.position.x-mark.anchor.x,mark.position.y-mark.anchor.y)>.75);
   const anchors=[...new Map(separated.map(({anchor})=>[anchor.x+':'+anchor.y,anchor])).values()];
@@ -259,7 +262,7 @@ export function VariantGraph({entries,selected,busy,choose,inspect}:{entries:Gra
         <canvas ref={grid} className="graph-crosses" width={pixelWidth} height={pixelHeight} aria-hidden="true"/>
         <svg className="graph-connections" width="100%" height="100%" viewBox={`0 0 ${size.width} ${height}`} aria-hidden="true">
           {separated.map(({point,anchor,position})=><line key={point.candidate.id} className="graph-leader"
-            x1={anchor.x} y1={anchor.y} x2={position.x} y2={position.y} data-selected={point.candidate.id===selected?.id}/>)}
+            x1={anchor.x} y1={anchor.y} x2={position.x} y2={position.y} data-selected={point.candidate.id===activeId}/>)}
           {anchors.map(({x,y})=><circle key={x+':'+y} className="graph-anchor" cx={x} cy={y} r={1+.7*detail}/>)}
           {frontPath&&<path className="graph-frontier" d={frontPath}/>}
         </svg>
@@ -273,7 +276,7 @@ export function VariantGraph({entries,selected,busy,choose,inspect}:{entries:Gra
           <button key={point.candidate.id} type="button" className="graph-marker" disabled={busy}
             style={{left:position.x,top:position.y,width:buttonWidth,height:buttonHeight}}
             aria-label={`${groupName(point)}, ${stageName(point)}, ${markerMetrics(point)}, ${hyphenCount(point)}`}
-            aria-pressed={point.candidate.id===selected?.id}
+            aria-pressed={point.candidate.id===activeId}
             onPointerEnter={event=>{if(event.pointerType!=='touch'){setHovered(point.candidate.id);setDismissed(undefined);}}}
             onPointerLeave={()=>setHovered(undefined)}
             onFocus={event=>{if(event.currentTarget.matches(':focus-visible')){setFocused(point.candidate.id);setDismissed(undefined);}}}
@@ -304,7 +307,7 @@ export function VariantGraph({entries,selected,busy,choose,inspect}:{entries:Gra
     </div>
     {current&&<div className="graph-details" aria-live="polite">
       <span>Reading cost {current.stats.reading.toFixed(2)} · {current.stats.hyphens} discretionary hyphens · peak tracking {current.stats.tracking.toFixed(1)} · peak width change {current.stats.scaling.toFixed(2)}%</span>
-      <button type="button" disabled={busy} onClick={()=>inspect(current.candidate)}>Reading findings</button>
+      <button type="button" disabled={busy} onClick={()=>inspect(selected??current.candidate)}>Reading findings</button>
     </div>}
   </section>;
 }

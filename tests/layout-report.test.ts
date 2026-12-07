@@ -139,6 +139,39 @@ it('marks and charges a single well-formed hyphenated break once',()=>{
   expect(result.score-score(plain).score).toBeCloseTo(METRIC_PROFILE.weights.hyphen);
   expect(result.scoreBreakdown?.breaks).toBeCloseTo(METRIC_PROFILE.weights.hyphen);
   expect(Object.values(result.scoreBreakdown!).reduce((sum,cost)=>sum+cost,0)).toBeCloseTo(result.score);
+  expect(result.comparison?.reading).toBe(1);
+});
+
+it('scores the actual typography changes independently of language findings and refinement discounts',()=>{
+  const lines=[row(0,{text:'am 2.'}),row(1,{text:'Oktober 2001',final:true})];
+  const score=(lines:LineMeasurement[],discounted=false)=>reportCandidate({selection} as DocumentSnapshot,
+    {id:'comparison',lines,options:DEFAULTS,score:0,changes:0,status:'estimated'},
+    discounted?refinementProfile(2,['tracking','glyph width']):METRIC_PROFILE);
+  const bare=score(lines);
+  expect(bare.report?.findings.some(f=>f.issue==='group')).toBe(true);
+  expect(bare.comparison?.reading).toBe(0);
+  const tracked=[{...lines[0],tracking:6},lines[1]];
+  const scaled=[{...tracked[0],widthScale:1.01},lines[1]];
+  expect(score(tracked).comparison?.reading).toBeCloseTo(.54);
+  expect(score(scaled).comparison?.reading).toBeCloseTo(1.38);
+  expect(score(scaled,true).comparison).toEqual(score(scaled).comparison);
+  expect(score([{...tracked[0],begin:selection.end},lines[1]]).comparison?.reading).toBe(0);
+});
+
+it('measures patterned layouts against their targets even when the optimizer prefers an even edge',()=>{
+  const score=(widths:number[],rhythm=DEFAULTS.rhythm)=>reportCandidate({selection} as DocumentSnapshot,{
+    id:'comparison',lines:widths.map((width,i)=>row(i,{width,final:i===widths.length-1})),
+    options:{...DEFAULTS,rhythm,zone:.2},score:0,changes:0,status:'estimated',
+  });
+  const perfect=score([80,100,100,35],'custom');
+  const close=score([85,95,95,35],'custom');
+  const even=score([80,80,80,35],'custom');
+  expect(perfect.comparison?.visual).toBeCloseTo(0);
+  expect(close.comparison?.visual).toBeCloseTo(5);
+  expect(even.report?.paragraphs[0].rhythm).toBe('even');
+  expect(even.comparison?.visual).toBeCloseTo(Math.sqrt(800/3));
+  expect(score([100,80,100,35],'alternating').comparison?.visual).toBeCloseTo(0);
+  expect(score([100,80,100,35],'short-long').comparison?.visual).toBeCloseTo(20);
 });
 
 it('labels spacing provenance and distinguishes a missing measurement from zero rivers',()=>{
