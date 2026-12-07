@@ -14,6 +14,7 @@ export const issueCategory = {
 export type LayoutIssue = keyof typeof issueCategory;
 export type Category = typeof issueCategory[LayoutIssue];
 type Range = {begin:number;end:number};
+type ValueRange = [min:number,max:number];
 export interface LineFinding {
   id:string;
   issue:LayoutIssue;
@@ -36,7 +37,7 @@ export interface LineReport extends Range {
   division:{kind:NonNullable<LineMeasurement['breakKind']>; word:string|null; offset:number|null; before:number|null; after:number|null; streak:number; repeated:boolean};
   spacing:Evidence<{medianEm:number; spreadEm:number; deltaEm:number|null; longestRiver:number}>;
   paragraphSignal:{distanceFromRag:number; nextIndent:number|null; nextGap:number|null}|null;
-  adjustment:{tracking:number; widthScale:number};
+  typography:{tracking:ValueRange; widthScale:ValueRange};
   findings:string[];
 }
 export interface LayoutReport {
@@ -52,6 +53,26 @@ const median=(values:number[])=>{
   const sorted=[...values].sort((a,b)=>a-b),mid=Math.floor(sorted.length/2);
   return sorted.length%2?sorted[mid]:(sorted[mid-1]+sorted[mid])/2;
 };
+
+/** Use the same additive tracking and multiplicative width scale as Affinity's Apply. */
+function lineTypography(line:LineMeasurement,context:TypographyContext):LineReport['typography']{
+  let minTracking=Infinity,maxTracking=-Infinity,minScale=Infinity,maxScale=-Infinity;
+  for(const glyph of context.glyphs??[]){
+    if(glyph.begin>=line.end)break;
+    if(glyph.end<=line.begin)continue;
+    const text=context.text?.slice(Math.max(line.begin,glyph.begin),Math.min(line.end,glyph.end));
+    if(text&&!text.replaceAll('\u00ad',''))continue;
+    const tracking=(glyph.tracking??0)+line.tracking;
+    const scale=(glyph.scaleX??1)*line.widthScale;
+    minTracking=Math.min(minTracking,tracking);
+    maxTracking=Math.max(maxTracking,tracking);
+    minScale=Math.min(minScale,scale);
+    maxScale=Math.max(maxScale,scale);
+  }
+  return minTracking===Infinity
+    ?{tracking:[line.tracking,line.tracking],widthScale:[line.widthScale,line.widthScale]}
+    :{tracking:[minTracking,maxTracking],widthScale:[minScale,maxScale]};
+}
 
 export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,selection:Range,context:TypographyContext={},profile:MetricProfile=METRIC_PROFILE,measureWidth?:Measure):LayoutReport{
   const hints=breakHints(context,options.language);
@@ -144,7 +165,7 @@ export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,s
           :lastGap?{status:'measured',value:width-lastGap.right,source:gapSource}:{status:'unavailable'},gapBefore:tokenGap},
         division:{...kind,streak,repeated},spacing,
         paragraphSignal:final?{distanceFromRag:rg-right,nextIndent:nextStyle?.first??null,nextGap:next&&next.paragraph!==line.paragraph?next.y-line.y:null}:null,
-        adjustment:{tracking:line.tracking,widthScale:line.widthScale},findings:[],
+        typography:lineTypography(line,context),findings:[],
       };
       reports.push(report);
       if(actualHyphen)add('hyphen',i,right-5,right,{kind:kind.kind,word:kind.word??token},divisionCost(kind.kind,profile),'note',[i],'source text');

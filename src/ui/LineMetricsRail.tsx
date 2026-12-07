@@ -9,7 +9,10 @@ export interface LineRailOptions {
   inspect:(line:LineMeasurement)=>void;
 }
 
-const signed=(value:number)=>(value>0?'+':'')+String(Math.round(value*100)/100);
+const signed=(value:number)=>{
+  const rounded=Math.round(value*100)/100;
+  return (rounded>0?'+':'')+String(rounded);
+};
 const scale=(value:number)=>Math.round(value*10000)/100+'%';
 const characters=new Intl.Segmenter(undefined,{granularity:'grapheme'});
 
@@ -21,8 +24,18 @@ export function LineMetricsRail({lines,text,report,rail,baseline=0}:{lines:LineM
       const visibleText=text.slice(line.begin,line.end).replaceAll('\u00ad','').trimEnd();
       const count=Array.from(characters.segment(visibleText)).length+Number(line.hyphen);
       const chips:{kind:string;text:string;label:string}[]=[];
-      if(line.tracking)chips.push({kind:'tracking',text:'T'+signed(line.tracking),label:'Tracking '+signed(line.tracking)+' thousandths of an em'});
-      if(line.widthScale!==1)chips.push({kind:'width',text:'W'+scale(line.widthScale),label:'Glyph width '+scale(line.widthScale)});
+      const {tracking=[line.tracking,line.tracking],widthScale=[line.widthScale,line.widthScale]}=measurement?.typography??{};
+      const [minTracking,maxTracking]=tracking.map(signed),[minWidth,maxWidth]=widthScale.map(scale);
+      if(minTracking!=='0'||maxTracking!=='0'){
+        const uniform=minTracking===maxTracking;
+        chips.push({kind:'tracking',text:uniform?'T'+minTracking:'T mix',
+          label:'Tracking '+(uniform?minTracking:minTracking+' to '+maxTracking)+' thousandths of an em'});
+      }
+      if(minWidth!=='100%'||maxWidth!=='100%'){
+        const uniform=minWidth===maxWidth;
+        chips.push({kind:'width',text:uniform?'W'+minWidth:'W mix',
+          label:'Glyph width '+(uniform?minWidth:minWidth+' to '+maxWidth)});
+      }
       if(line.hyphen||line.breakKind==='literal hyphen')chips.push({kind:'hyphen',text:'H',label:'Hyphenated break'});
       if(measurement&&!measurement.final&&measurement.fit.zoneShortfall>.01){
         const distance=measurement.fit.zoneShortfall.toFixed(1)+' pt';

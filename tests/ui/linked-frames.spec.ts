@@ -12,7 +12,9 @@ test('shows separate linked boxes at their own widths and exposes the flow optio
     const first='First linked text frame.',second='A narrower linked frame.';
     const text=first+'\n'+second;
     const linked:DocumentSnapshot={...study,text,frame:{width:270,height:234},
-      glyphs:[{...study.glyphs[0],end:text.length}],
+      glyphs:[{...study.glyphs[0],end:6,tracking:-10},
+        {...study.glyphs[0],begin:6,end:first.length+1},
+        {...study.glyphs[0],begin:first.length+1,end:text.length,tracking:-10,scaleX:.95}],
       paragraphs:[0,1].map(i=>({begin:i?first.length+1:0,end:i?text.length:first.length+1,left:0,right:0,first:0,leading:15,before:0,after:0})),
       selection:{begin:0,end:text.length},
       frames:[{nodeId:'first',top:0,width:270,height:90,begin:0},{nodeId:'second',top:114,width:180,height:120,begin:first.length+1}],
@@ -26,11 +28,21 @@ test('shows separate linked boxes at their own widths and exposes the flow optio
     expect(b!.width/a!.width).toBeCloseTo(2/3);
     expect(b!.y).toBeGreaterThan(a!.y+a!.height);
     await expect(page.getByText(second,{exact:true})).toBeVisible();
+    const metrics=page.getByRole('region',{name:'Original line metrics'});
+    const mixed=metrics.getByRole('button',{name:'Inspect line 1',exact:true});
+    const uniform=metrics.getByRole('button',{name:'Inspect line 2',exact:true});
+    await expect(mixed.getByText('T mix',{exact:true})).toBeVisible();
+    await expect(mixed).toHaveAttribute('aria-description',/Tracking -10 to 0 thousandths of an em/);
+    await expect(uniform.getByText('T-10',{exact:true})).toBeVisible();
+    await expect(uniform.getByText('W95%',{exact:true})).toBeVisible();
     const flow=page.getByRole('group',{name:'Search settings'}).getByLabel('Allow text to move between linked frames',{exact:true});
     await expect(flow).not.toBeChecked();
     await flow.check();
     await expect(flow).toBeChecked();
     await expect(page.getByRole('slider',{name:'Flatterzone in preview',exact:true})).toHaveCount(2);
     await page.screenshot({path:testInfo.outputPath('linked-frames.png')});
+    await uniform.click();
+    const typography=page.locator('.proof-detail section').filter({has:page.getByRole('heading',{name:'Typography',exact:true})});
+    await expect(typography.locator('dd')).toHaveText(['-10','95']);
   }finally{await app.close();}
 });

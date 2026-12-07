@@ -3,6 +3,7 @@ import { AffinityService } from '../src/desktop/affinity-service';
 import { makeMeasure } from '../src/desktop/shaping';
 import { optimize } from '../src/core/search';
 import { withParagraphLocks } from '../src/core/paragraph-locks';
+import { analyzeLayout } from '../src/core/layout-analysis';
 import { DEFAULTS } from '../src/shared/options';
 import type { Candidate } from '../src/shared/types';
 import { join } from 'node:path';
@@ -101,7 +102,7 @@ it.skipIf(process.env.FLATTERWERK_LIVE!=='1')('verifies mixed paragraph locks wi
     const wordEnd=first.indexOf(' sur');
     const chosenHyphen=text.indexOf('\u00ad',snapshot.paragraphs[1].begin);
     const locks=new Map([
-      [0,[{...original[0],end:wordEnd,next:wordEnd+1,hyphen:false,tracking:-6},
+      [0,[{...original[0],end:wordEnd,next:wordEnd+1,hyphen:false,tracking:-10,widthScale:.95},
         {...original[1],begin:wordEnd+1,tracking:6}]],
       [1,[{...original[2],end:chosenHyphen,next:chosenHyphen+1,hyphen:true,tracking:4},
         {...original[3],begin:chosenHyphen+1,tracking:-4}]],
@@ -110,9 +111,14 @@ it.skipIf(process.env.FLATTERWERK_LIVE!=='1')('verifies mixed paragraph locks wi
     const candidate=withParagraphLocks(snapshot,base,locks)!;
     const checked=await service.verify(snapshot,candidate);
     expect(checked).toMatchObject({status:'verified'});
-    expect(checked.lines.slice(0,4).map(line=>line.tracking)).toEqual([-6,6,4,-4]);
+    expect(checked.lines.slice(0,4).map(line=>line.tracking)).toEqual([-10,6,4,-4]);
+    const typography={tracking:[-10,-10],widthScale:[.95,.95]};
+    expect(checked.report?.lines[0].typography).toEqual(typography);
     await service.apply(snapshot,checked);
-    expect((await service.capture(snapshot.target)).text).toBe([first.replace('\u00ad',''),second,first].join('\n'));
+    const current=await service.capture(snapshot.target);
+    expect(current.text).toBe([first.replace('\u00ad',''),second,first].join('\n'));
+    const report=analyzeLayout(current.originalLines!,DEFAULTS,current.selection,current);
+    expect(report.lines[0].typography).toEqual(typography);
     await service.client.execute(fixtureSource,{undo:id});
     expect((await service.capture(snapshot.target)).fingerprint).toBe(snapshot.fingerprint);
   }finally{if(id)await service.client.execute(fixtureSource,{close:id});service.close();}

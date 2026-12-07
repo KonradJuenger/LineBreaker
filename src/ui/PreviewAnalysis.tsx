@@ -166,8 +166,13 @@ function measured(label:string,unit:string,evidence:LineReport['lastToken']['wid
   return evidence.status==='measured'?[[label+' ('+unit+')',evidence.value],[label+' source',evidence.source]]:[[label,evidence.status]];
 }
 
+function typographyValue([min,max]:[number,number],factor=1){
+  const low=Math.round(min*factor*100)/100,high=Math.round(max*factor*100)/100;
+  return low===high?low:`${low} to ${high}`;
+}
+
 export function LineFacts({row,side}:{row:LineReport;side:string}){
-  const {fit,edge,lastToken,division,spacing,paragraphSignal,adjustment}=row;
+  const {fit,edge,lastToken,division,spacing,paragraphSignal,typography}=row;
   const sections:{title:string;items:MetricRow[]}[]=[
     {title:'Fit',items:[
       ['fill %',fit.fill*100],['widthPt',fit.width],['availablePt',fit.available],['startPt',fit.start],
@@ -194,8 +199,8 @@ export function LineFacts({row,side}:{row:LineReport;side:string}){
       ['distance from ragPt',paragraphSignal?.distanceFromRag??null],
       ['next indentPt',paragraphSignal?.nextIndent??null],['next baseline gapPt',paragraphSignal?.nextGap??null],
     ]},
-    {title:'Adjustments',items:[
-      ['tracking',adjustment.tracking],['width scale %',adjustment.widthScale*100],
+    {title:'Typography',items:[
+      ['tracking (‰)',typographyValue(typography.tracking)],['width scale (%)',typographyValue(typography.widthScale,100)],
     ]},
   ];
   return <div className="proof-detail">
