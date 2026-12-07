@@ -2,10 +2,12 @@ import type {GeometrySource, LineMeasurement, OptimizerOptions} from '../shared/
 import {METRIC_PROFILE, type MetricProfile} from './metric-profile';
 import {analyzeRivers, bulgeProjection, describeDivision, divisionCost, divisionEnding, edge, edgeRelation, fragmentCost, isSingleWord, letters, nearbyHyphenCost, paragraphCue, riverStepCost, shortEndingRatio, strandedAtEnd, strandedAtStart, wordGroupCost, type RiverPoint, type TypographyContext} from './typography';
 import {advanceRhythm,initialRhythmCosts,rhythmReading,rhythmResidual,target,type RhythmReading} from './rhythm';
+import {breakHints,missedBreaks} from './break-awareness';
+import type {Measure} from './search';
 
 export const issueCategory = {
   short:'Contour', cut:'Contour', staircase:'Contour', even:'Contour', bulge:'Contour', rhythm:'Contour',
-  ending:'Paragraphs', singleWord:'Paragraphs', paragraph:'Paragraphs', punctuation:'Word groups', tip:'Word groups', group:'Word groups',
+  ending:'Paragraphs', singleWord:'Paragraphs', paragraph:'Paragraphs', punctuation:'Word groups', tip:'Word groups', group:'Word groups', missedBreak:'Word groups',
   hyphen:'Hyphenation', hyphens:'Hyphenation', nearbyHyphens:'Hyphenation', fragment:'Hyphenation', repeated:'Hyphenation', exposedDivision:'Hyphenation',
   gap:'Spacing', texture:'Spacing', river:'Spacing',
 } as const;
@@ -51,7 +53,8 @@ const median=(values:number[])=>{
   return sorted.length%2?sorted[mid]:(sorted[mid-1]+sorted[mid])/2;
 };
 
-export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,selection:Range,context:TypographyContext={},profile:MetricProfile=METRIC_PROFILE):LayoutReport{
+export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,selection:Range,context:TypographyContext={},profile:MetricProfile=METRIC_PROFILE,measureWidth?:Measure):LayoutReport{
+  const hints=breakHints(context,options.language);
   const findings:LineFinding[]=[],rivers:RiverPoint[][]=[];
   analyzeRivers(lines,selection,rivers,profile);
   const riverDepth=new Map<number,number>();
@@ -169,8 +172,9 @@ export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,s
       if(i>start&&strandedAtStart.test(line.text))add('punctuation',i,line.x,line.x+6,{text:line.text[0]},0,'warning',[i],'source text');
       if(!final&&strandedAtEnd.test(line.text))add('punctuation',i,right-6,right,{text:line.text.at(-1)??''},0,'warning',[i],'source text');
       if(next?.paragraph===line.paragraph){
-        const cost=wordGroupCost(line,next.text,profile);
-        if(cost>0)add('group',i,right-6,right,{left:token,right:next.text.split(/\s/u)[0]},options.preferPunctuation?cost:0,cost>=profile.weights.wordGroup?'warning':'note',[i,i+1],'source text');
+        const hint=hints.get(line.end);
+        const cost=Math.max(wordGroupCost(line,next.text,profile),!line.final&&!line.hyphen&&line.breakKind!=='forced'?hint?.keep??0:0);
+        if(cost>0)add('group',i,right-6,right,{left:token,right:next.text.split(/\s/u)[0],reason:hint?.keep?hint.reason:'word group'},cost,cost>=profile.weights.wordGroup?'warning':'note',[i,i+1],'source text');
       }
       if(!final&&!actualHyphen&&tokenLetters>0&&tokenLetters<=2&&(relation?.projection??0)>=profile.exposedEdge){
         const tokenWidth=report.lastToken.width.status==='measured'?report.lastToken.width.value:6;
@@ -238,6 +242,14 @@ export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,s
     add('river',first.line,first.left,first.right,{lines:path.length,driftPt:(last.left+last.right-first.left-first.right)/2,overlapPt:Math.max(0,Math.min(...path.map(p=>p.right))-Math.max(...path.map(p=>p.left)))},cost,'warning',path.map(p=>p.line),lines[first.line].gapSource??lines[first.line].geometrySource);
     const summary=paragraphs.find(p=>p.paragraph===lines[first.line].paragraph);
     if(summary)summary.findings++;
+  }
+  if(measureWidth)for(const [i,missed] of missedBreaks(lines,context,options,measureWidth)){
+    if(!inside(i)||!inside(i+1))continue;
+    add('missedBreak',missed.line,Math.max(lines[missed.line].x,missed.position-5),missed.position,
+      {reason:missed.hint.reason,offset:missed.hint.offset},missed.hint.prefer,'note',[missed.line],'shaped estimate');
+    findings.at(-1)!.ranges=[{begin:missed.hint.offset-1,end:missed.hint.offset}];
+    const paragraph=paragraphs.find(entry=>entry.paragraph===lines[i].paragraph);
+    if(paragraph)paragraph.findings++;
   }
   for(const finding of findings)for(const i of finding.lines)reports[i].findings.push(finding.id);
   return {profile:profile.id,lines:reports,findings,rivers,summary:summaries,paragraphs,cost:findings.reduce((sum,f)=>sum+f.cost,0)};

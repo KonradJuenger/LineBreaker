@@ -2,6 +2,7 @@ import type { Adjustment, BreakKind, Candidate, DocumentSnapshot, LineMeasuremen
 import { validateOptions } from '../shared/options';
 import { LIVE_UPDATES_PER_SECOND, previewLimiter } from './intermediate';
 import { hyphenationWords } from './language';
+import {breakHints,languageBreakCost} from './break-awareness';
 import {analyzeRivers, bulgeProjection, describeDivision, divisionCost, divisionEnding, edgeRelation, fragmentCost, inwardCut, isSingleWord, letters, nearbyHyphenCost, paragraphCue, strandedAtStart, strandedAtEnd, wordGroupCost, type TypographyContext} from './typography';
 import {METRIC_PROFILE, type MetricProfile} from './metric-profile';
 import {advanceRhythm,bestRhythmCost,initialRhythmCosts,type RhythmCosts} from './rhythm';
@@ -64,8 +65,14 @@ function prepareLineCost(line:LineMeasurement,options:OptimizerOptions,profile:M
   if(options.avoidShortEndings&&context)breaks+=paragraphCue(line,options,context,profile)?.cost??0;
   if(options.preferPunctuation&&!line.final){
     if(strandedAtEnd.test(text))breaks+=weights.punctuation;
-    if(line.available>=180&&ratio>=.7&&!/[,.;:!?–—][»”’'"\])]*$/u.test(text))breaks+=weights.punctuationPreference;
-    breaks+=wordGroupCost(line,context?.text?.slice(line.next,line.next+32)??nextText,profile);
+    const group=wordGroupCost(line,context?.text?.slice(line.next,line.next+32)??nextText,profile);
+    if(options.languageAwareness&&context?.text!==undefined){
+      const hint=languageBreakCost(line,breakHints(context,options.language).get(line.end))*options.languageAwareness/2;
+      breaks+=hint<0&&group===0?hint:Math.max(group,hint);
+    }else{
+      if(line.available>=180&&ratio>=.7&&!/[,.;:!?–—][»”’'"\])]*$/u.test(text))breaks+=weights.punctuationPreference;
+      breaks+=group;
+    }
   }
   return {contour,breaks,adjustments:adjustmentCost(line,profile),strandedStart:options.preferPunctuation&&strandedAtStart.test(text),ending,shortFragment,tinyWord};
 }

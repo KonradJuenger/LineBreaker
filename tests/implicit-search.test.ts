@@ -56,6 +56,16 @@ it('applies the same selection rules to the fourth slot',()=>{
   expect(groupImplicitCandidates(candidates,{begin:0,end:10},[options])).toEqual(candidates.slice(0,4));
 });
 
+it('retains four additional distinct wraps for Graph without changing the Grid slots',()=>{
+  const options={...DEFAULTS,hyphenate:false};
+  const candidates=Array.from({length:10},(_,i)=>({id:String(i),options,score:i,changes:0,
+    lines:[{begin:0,end:i+1,hyphen:false,tracking:0,widthScale:1}]} as Candidate));
+  const scope={begin:0,end:10};
+  const graph=groupImplicitCandidates([...candidates,{...candidates[4],id:'duplicate'}],scope,[options],true);
+  expect(graph.filter(candidate=>!candidate.graphOnly)).toEqual(groupImplicitCandidates(candidates,scope,[options]));
+  expect(graph.filter(candidate=>candidate.graphOnly).map(candidate=>candidate.id)).toEqual(['4','5','6','7']);
+});
+
 it('keeps scaling at the tracking limit even when sharing layouts between rows',()=>{
   const narrow={...DEFAULTS,tracking:{enabled:true,min:-6,max:6},widthScale:{enabled:true,min:.99,max:1.01}};
   const wide={...narrow,tracking:{enabled:true,min:-10,max:10}};

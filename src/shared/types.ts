@@ -7,6 +7,7 @@ export type RefinementCost = 'hyphenation' | 'tracking' | 'glyph width' | 'line 
 export type Language = 'de' | 'en-us' | 'en-gb';
 export interface Limits { enabled: boolean; min: number; max: number }
 export interface OptimizerOptions {
+  languageAwareness?: 0|1|2;
   avoidRivers: boolean; avoidShortEndings: boolean; preferPunctuation: boolean;
   rhythm: Rhythm; zone: number; strength: number; tolerance: number;
   anchorRhythm: boolean; fitTypography: boolean;
@@ -57,6 +58,8 @@ export interface LineMeasurement extends Adjustment {
 }
 export interface ScoreBreakdown {rhythm:number;contour:number;breaks:number;adjustments:number;spacing:number;length:number}
 export interface Candidate {
+  graphOnly?: boolean;
+  comparison?: {visual:number; reading:number; hyphens:number; tracking:number; scaling:number};
   searchMode?: SearchMode;
   searchPass?: number;
   report?: LayoutReport;
@@ -84,7 +87,7 @@ export interface DesktopAPI {
   connect(): Promise<SessionState>;
   capture(): Promise<DocumentSnapshot>;
   demo(): Promise<DocumentSnapshot>;
-  optimize(options: OptimizerOptions): Promise<OptimizationResult>;
+  optimize(options: OptimizerOptions, reuse?:boolean): Promise<OptimizationResult>;
   toggleParagraphLock(candidateId:string, paragraph:number):Promise<OptimizationResult>;
   cancel(): Promise<void>;
   verify(candidateId: string): Promise<Candidate>;

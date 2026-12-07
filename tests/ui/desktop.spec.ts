@@ -96,7 +96,8 @@ test('compares implicit variants beside the text and keeps locked paragraphs thr
     await expect(page.getByRole('status')).toContainText('estimated candidates',{timeout:60000});
     const searchLayout=await page.evaluate(()=>window.searchLayout);
     expect(searchLayout.some(sample=>sample.hasCounters)).toBe(true);
-    expect(searchLayout.every(sample=>sample.height===searchLayout[0].height&&sample.actionsTop===searchLayout[0].actionsTop)).toBe(true);
+    const measurements=[...new Set(searchLayout.map(({height,actionsTop})=>JSON.stringify({height,actionsTop})))];
+    expect(measurements,'Search status and actions should stay in place').toHaveLength(1);
     await page.setViewportSize({width:1440,height:950});
     await expect(text).toHaveAttribute('aria-pressed','true');
     await expect(preview.getByRole('region',{name:'Result line metrics'}).getByRole('button').first()).toBeVisible();

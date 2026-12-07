@@ -8,7 +8,7 @@ export const strandedAtEnd = /[([{«„“‘]$/u;
 export const isSingleWord = (text:string) => text.match(/[\p{L}\p{N}]\S*/gu)?.length===1;
 export const letters=(text:string)=>[...text.normalize('NFC').matchAll(/\p{L}/gu)].length;
 export const edge=(line:LineMeasurement)=>line.x+line.width;
-export type TypographyContext = Partial<Pick<DocumentSnapshot,'text'|'paragraphs'|'glyphs'|'frame'>>;
+export type TypographyContext = Partial<Pick<DocumentSnapshot,'text'|'paragraphs'|'glyphs'|'frame'|'frames'|'selection'|'languageHints'>>;
 export interface RiverPoint extends WordGap { line: number }
 
 export function edgeRelation(previous:LineMeasurement,middle:LineMeasurement,next:LineMeasurement,profile:MetricProfile){

@@ -9,7 +9,7 @@ import { LIVE_UPDATES_PER_SECOND, previewLimiter } from '../core/intermediate';
 import {measureWordGaps} from '../core/typography';
 import {reportCandidate} from '../core/candidate-report';
 import {METRIC_PROFILE,refinementDiscounts,refinementProfile,refinementSearchOptions,type MetricProfile} from '../core/metric-profile';
-import {groupImplicitCandidates,IMPLICIT_VARIANTS_PER_GROUP,implicitSettings,selectImplicitCandidates} from '../core/implicit-search';
+import {groupImplicitCandidates,IMPLICIT_GRAPH_EXTRAS_PER_GROUP,IMPLICIT_VARIANTS_PER_GROUP,implicitSettings,selectImplicitCandidates} from '../core/implicit-search';
 import type {Candidate,DocumentSnapshot,FontBinding,OptimizerOptions,SearchMode,SearchTelemetry} from '../shared/types';
 
 const byScore=(a:Candidate,b:Candidate)=>a.score-b.score||a.changes-b.changes;
@@ -87,7 +87,7 @@ async function parallelImplicit(snapshot:DocumentSnapshot,count:number,started:n
   const found=batches.flatMap(batch=>batch.candidates).sort((a,b)=>a.searchPass!-b.searchPass!);
   const stages:StagePools|undefined=workerData.prepareStages?
     [batches.flatMap(batch=>batch.stages?.[0]??[]),batches.flatMap(batch=>batch.stages?.[1]??[])]:undefined;
-  finish(groupImplicitCandidates(found,snapshot.selection,implicitSettings(workerData.options)),stages);
+  finish(groupImplicitCandidates(found,snapshot.selection,implicitSettings(workerData.options),Boolean(stages)),stages);
 }
 
 async function run() {
@@ -165,7 +165,7 @@ async function run() {
         return {...line,wordGaps,gapSource:'shaped estimate' as const};
       });
       const effective=mode==='implicit'?{...candidate,searchMode:mode,searchPass}:{...candidate,options:evaluation};
-      return reportCandidate(snapshot,{...effective,lines},metric);
+      return reportCandidate(snapshot,{...effective,lines},metric,limit>5?engine.measure:undefined);
     }).sort(byScore);
     const observe=(label:string,searchPass?:number,beamWidth?:number)=>({sample,beamWidth,progress:report(label),
       leaders:(candidates:Candidate[])=>offer(rank(candidates,5,searchPass))});
@@ -189,8 +189,9 @@ async function run() {
         const results=search(undefined,undefined,{sample,beamWidth:index===undefined?undefined:12,
           progress:report('Searching '+'+'.repeat(stage)+' variants')});
         const ranked=rank(results,24,index,metric,refined);
-        // Each Implicit stage fills only one row for these permissions and this budget.
-        stages[stage-1].push(...(mode==='implicit'?selectImplicitCandidates(ranked,IMPLICIT_VARIANTS_PER_GROUP,snapshot.selection):ranked));
+        const selected=mode==='implicit'?selectImplicitCandidates(ranked,IMPLICIT_VARIANTS_PER_GROUP+IMPLICIT_GRAPH_EXTRAS_PER_GROUP,snapshot.selection)
+          .map((candidate,index)=>index<IMPLICIT_VARIANTS_PER_GROUP?candidate:{...candidate,graphOnly:true}):ranked;
+        stages[stage-1].push(...selected);
       }
     }
     if(mode==='implicit'){
@@ -207,7 +208,7 @@ async function run() {
         await prepareRefinementStages(settings,index);
       }
       if(partition)parentPort!.postMessage({candidates:found.sort(byScore),stages});
-      else finish(groupImplicitCandidates(found,snapshot.selection,plans),stages);
+      else finish(groupImplicitCandidates(found,snapshot.selection,plans,Boolean(stages)),stages);
       return;
     }
     const enabled=options.tracking.enabled||options.widthScale.enabled;

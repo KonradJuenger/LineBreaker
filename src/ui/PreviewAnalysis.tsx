@@ -7,7 +7,7 @@ import {previewScale} from './specimen';
 
 export const proofLabels:Record<LayoutIssue,string>={
   short:'Early break',cut:'Deep cut',ending:'Short final line',singleWord:'Single-word ending',paragraph:'Unclear paragraph break',
-  punctuation:'Stranded punctuation',tip:'Short word at edge',group:'Possible separated word group',
+  punctuation:'Stranded punctuation',tip:'Short word at edge',group:'Possible separated word group',missedBreak:'Missed preferred break',
   hyphen:'Hyphenated break',hyphens:'Consecutive hyphens',nearbyHyphens:'Nearby hyphens',fragment:'Short fragment',repeated:'Repeated hyphen ending',exposedDivision:'Short division at edge',
   staircase:'Stair-step edge',even:'Repeated line lengths',bulge:'Bulging edge',rhythm:'Rhythm miss',
   gap:'Wide word space',texture:'Uneven word spacing',river:'Space river',
@@ -21,6 +21,7 @@ const proofDescriptions:Record<LayoutIssue,string>={
   punctuation:'A punctuation mark is separated from the text it belongs with.',
   tip:'A very short word protrudes at the end of the line.',
   group:'The break may separate text that belongs together.',
+  missedBreak:'A break at this position fits the two affected lines at their current typography.',
   hyphen:'A word or compound continues across this line break.',
   hyphens:'Hyphens end several consecutive lines.',
   nearbyHyphens:'Just one line separates these hyphens. A deeper setback between them makes the pair stand out more.',

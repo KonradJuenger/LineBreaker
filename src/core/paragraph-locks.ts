@@ -1,5 +1,6 @@
 import type {Candidate, DocumentSnapshot, LineMeasurement} from '../shared/types';
 import {reportCandidate} from './candidate-report';
+import type {Measure} from './search';
 
 export type ParagraphLocks = ReadonlyMap<number, LineMeasurement[]>;
 
@@ -9,7 +10,7 @@ function sameLine(a:LineMeasurement,b:LineMeasurement){
 }
 
 /** Reuse each locked paragraph's line composition and move later text by its change in height. */
-export function withParagraphLocks(snapshot:DocumentSnapshot,candidate:Candidate,locks:ParagraphLocks):Candidate|undefined{
+export function withParagraphLocks(snapshot:DocumentSnapshot,candidate:Candidate,locks:ParagraphLocks,measure?:Measure):Candidate|undefined{
   if(!locks.size||candidate.partial)return candidate;
   const paragraphs=new Map<number,LineMeasurement[]>();
   for(const line of candidate.lines){
@@ -62,5 +63,5 @@ export function withParagraphLocks(snapshot:DocumentSnapshot,candidate:Candidate
   const changes=lines.filter(line=>line.begin>=snapshot.selection.begin&&line.begin<snapshot.selection.end&&
     (line.hyphen||line.tracking!==0||line.widthScale!==1)).length;
   const refinement=candidate.refinement&&{...candidate.refinement,trackingFit:undefined};
-  return reportCandidate(snapshot,{...candidate,lines,changes,refinement,status:'estimated',pdf:undefined,reason:undefined});
+  return reportCandidate(snapshot,{...candidate,lines,changes,refinement,status:'estimated',pdf:undefined,reason:undefined},undefined,measure);
 }

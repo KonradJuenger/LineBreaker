@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
 import { DEFAULTS,validateOptions } from '../shared/options';
 import type { Candidate, DocumentSnapshot, LineMeasurement, OptimizationResult, OptimizerOptions, RefinementStage, SearchTelemetry } from '../shared/types';
@@ -13,14 +13,16 @@ import {analyzeLayout} from '../core/layout-analysis';
 import {IMPLICIT_HYPHEN_BUDGETS,implicitGroup,implicitReferenceOptions,implicitSettings,showsHyphenBudget,type ImplicitHyphenBudget} from '../core/implicit-search';
 import {VariantSettings} from './VariantSettings';
 import {ImplicitVariants,type VariantRow} from './ImplicitVariants';
+import {VariantGraph} from './VariantGraph';
 import {refinementProfile} from '../core/metric-profile';
-import {needsDarkPaper} from './specimen';
+import {needsDarkPaper,previewScale} from './specimen';
 function App() {
   const [options, setOptions] = useState(()=>{try{return validateOptions(JSON.parse(localStorage.getItem('flatterwerk.options')??'null'));}catch{return structuredClone(DEFAULTS);}}); const [snapshot, setSnapshot] = useState<DocumentSnapshot | null>(null);
   const [candidates, setCandidates] = useState<Candidate[]>([]); const [selected, setSelected] = useState(0); const [busy, setBusy] = useState(false);
   const [refinements,setRefinements]=useState<Record<string,Candidate>>({});
   const [stage,setStage]=useState<RefinementStage>();
   const [hyphenBudget,setHyphenBudget]=useState<ImplicitHyphenBudget>();
+  const [variantView,setVariantView]=useState<'grid'|'graph'>(()=>localStorage.getItem('linebreaker.variantView')==='graph'?'graph':'grid');
   const [locked,setLocked]=useState<ReadonlySet<number>>(()=>new Set());
   const [unavailable,setUnavailable]=useState<ReadonlySet<string>>(()=>new Set());
   const [searching,setSearching]=useState(false);
@@ -28,6 +30,7 @@ function App() {
   const [stats,setStats]=useState<SearchTelemetry>();
   const [proofSelection,selectProof]=useState<ProofSelection|null>(null);
   const inspector=useRef<HTMLDetailsElement>(null);
+  const previewPanel=useRef<HTMLElement>(null);
   const [previewSide,setPreviewSide]=useState<ProofSelection['side']>('Variant');
   const [showLineMetrics,setShowLineMetrics]=useState(()=>localStorage.getItem('linebreaker.showLineMetrics')!=='off');
   const [previewMode,setPreviewMode]=useState<'text'|'block'|'analysis'>(()=>{
@@ -38,6 +41,7 @@ function App() {
   });
   useEffect(()=>{localStorage.setItem('linebreaker.previewMode',previewMode);},[previewMode]);
   useEffect(()=>{localStorage.setItem('linebreaker.showLineMetrics',showLineMetrics?'on':'off');},[showLineMetrics]);
+  useEffect(()=>{localStorage.setItem('linebreaker.variantView',variantView);},[variantView]);
   const [status, setStatus] = useState<string|SearchTelemetry>(''); const [connected,setConnected]=useState(false);
   const update = <K extends keyof OptimizerOptions>(key: K, value: OptimizerOptions[K]) => {
     setOptions(current=>({...current,[key]:value}));
@@ -61,7 +65,7 @@ function App() {
       return [group.key,{...group,indices:[]}];
     }));
     for(const [index,entry] of candidates.entries()){
-      if(entry.partial)continue;
+      if(entry.partial||entry.graphOnly)continue;
       const group=implicitGroup(entry.options);
       groups.get(group.key)?.indices.push(index);
     }
@@ -69,9 +73,15 @@ function App() {
       ||candidates[a].score-candidates[b].score||candidates[a].changes-candidates[b].changes);
     return [...groups.values()].sort((a,b)=>a.order-b.order);
   },[candidates,unavailable]);
-  const activeGroup=variantGroups.find(group=>group.indices.includes(selected));
-  const variantNumber=(activeGroup?.indices.indexOf(selected)??selected)+1;
+  const activeKey=originalVariant&&implicitGroup(originalVariant.options).key;
+  const activeGroup=variantGroups.find(group=>group.key===activeKey);
+  const variantNumber=Math.max(0,activeGroup?.indices.indexOf(selected)??selected)+1;
   const visibleGroups=variantGroups.filter(group=>!group.hyphenate||group.hyphenBudget===hyphenBudget);
+  const graphEntries=useMemo(()=>candidates.flatMap((base,index)=>{
+    if(base.partial||unavailable.has(base.id)||!showsHyphenBudget(base.options,hyphenBudget))return [];
+    return [base,...([1,2,3] as const).map(stage=>refinements[base.id+'+'.repeat(stage)])]
+      .filter(entry=>entry&&!unavailable.has(entry.id)).map(candidate=>({base,index,candidate}));
+  }),[candidates,refinements,hyphenBudget,unavailable]);
   const visibleSide=candidate&&previewSide==='Variant'?'Variant':'Original';
   const showingResult=visibleSide==='Variant';
   const livePreview=searching&&showingResult&&Boolean(live.candidate);
@@ -121,11 +131,14 @@ function App() {
     if(checked.refinement)setRefinements(current=>({...current,[checked.id]:checked}));
     else setCandidates(current=>current.map(entry=>entry.id===checked.id?checked:entry));
   }
-  function optimizeParagraph(){
+  function optimizeParagraph(level=options.languageAwareness??0,reuse=false){
     setPreviewSide('Variant');selectProof(null);
     setSearching(true);setLive({paused:false});setStats(undefined);
     void action(async()=>{
-      loadResults(await window.flatterwerk.optimize(options));
+      const requested={...options,languageAwareness:level};
+      const result=await window.flatterwerk.optimize(requested,reuse);
+      setOptions(requested);
+      loadResults(result);
     }).finally(()=>{setSearching(false);selectProof(null);});
   }
   function loadResults(result:OptimizationResult,keep?:Candidate){
@@ -133,7 +146,7 @@ function App() {
     const index=result.candidates.findIndex(entry=>entry.id===(keep?.refinement?.originalId??keep?.id));
     const retained=keep&&index>=0&&!blocked.has(keep.id);
     const available=result.candidates.map((entry,index)=>({entry,index})).filter(({entry})=>!blocked.has(entry.id))
-      .sort((a,b)=>a.entry.score-b.entry.score);
+      .sort((a,b)=>Number(!!a.entry.graphOnly)-Number(!!b.entry.graphOnly)||a.entry.score-b.entry.score);
     setCandidates(result.candidates);
     setRefinements(Object.fromEntries(result.refinements.map(entry=>[entry.id,entry])));
     setUnavailable(blocked);
@@ -182,10 +195,17 @@ function App() {
     chooseVariant(index,refined);
     if(stage===3&&!locked.size&&!refined.refinement?.trackingFit)setStatus('No closer rhythm fit within the tracking limit.');
   }
+  function chooseGraphVariant(index:number,stage?:RefinementStage){
+    if(stage)refineVariant(index,stage);
+    else chooseVariant(index);
+    setPreviewMode('text');
+    if(window.matchMedia('(max-width: 1000px)').matches)
+      requestAnimationFrame(()=>previewPanel.current?.scrollIntoView({block:'start'}));
+  }
   function chooseHyphenBudget(budget:ImplicitHyphenBudget){
     if(!candidates.length||originalVariant&&!originalVariant.options.hyphenate){setHyphenBudget(budget);return;}
     const row=variantGroups.find(group=>group.hyphenate&&group.hyphenBudget===budget&&group.permissionKey===activeGroup?.permissionKey);
-    const rank=activeGroup?.indices.indexOf(selected)??0;
+    const rank=Math.max(0,activeGroup?.indices.indexOf(selected)??0);
     const rowIndices=row?.indices.filter(index=>!unavailable.has(candidates[index].id));
     const index=rowIndices?.[rank]??rowIndices?.[0]??candidates.findIndex(candidate=>!unavailable.has(candidate.id)&&showsHyphenBudget(candidate.options,budget));
     if(index>=0){
@@ -247,10 +267,17 @@ function App() {
         </details>
       </div>
     </header>
-    <main className="workspace">
+    <main className="workspace" data-variant-view={variantView}
+      style={{'--graph-preview-width':width*previewScale+80+'px'} as CSSProperties}>
       <section className="variant-panel" aria-label="Variants">
         <div className="variant-heading">
-          <h2>Variants</h2>
+          <div className="variant-view-controls">
+            <h2>Variants</h2>
+            <div className="variant-budget-options" role="group" aria-label="Variant view">
+              <button type="button" aria-pressed={variantView==='grid'} onClick={()=>setVariantView('grid')}>Grid</button>
+              <button type="button" aria-pressed={variantView==='graph'} onClick={()=>setVariantView('graph')}>Graph</button>
+            </div>
+          </div>
           <button className={searching?'optimize-action':'optimize-action primary'} disabled={!searching&&(!snapshot||busy)}
             onClick={()=>{if(searching)void window.flatterwerk.cancel();else optimizeParagraph();}}>
             {searching?'Cancel search':'Optimize paragraph'}
@@ -280,6 +307,7 @@ function App() {
             onChange={event=>update('allowFrameReflow',event.target.checked)}/>Allow text to move between linked frames</label>}
         </fieldset>
         <div className="variant-panel-body">
+          <div className="variant-filters">
           <div className="variant-budget" role="group" aria-labelledby="variant-budget-label">
             <span id="variant-budget-label">Hyphens per paragraph</span>
             <div className="variant-budget-options">
@@ -287,8 +315,32 @@ function App() {
                 aria-pressed={hyphenBudget===budget} onClick={()=>chooseHyphenBudget(budget)}>{budget??'Unlimited'}</button>)}
             </div>
           </div>
-          <ImplicitVariants rows={visibleGroups} candidates={candidates} selected={selected} stage={activeStage}
-            busy={busy} unavailable={unavailable} choose={chooseVariant} refine={refineVariant} stagesFor={stagesFor}/>
+            <div className="variant-language" role="group" aria-labelledby="variant-language-label">
+              <span id="variant-language-label">Language awareness</span>
+              <div className="variant-budget-options">
+                {([0,1,2] as const).map(level=><button type="button" key={level} disabled={busy}
+                  aria-label={level+' '+['Off','Weak','Strong'][level]} title={['Off','Weak','Strong'][level]}
+                  aria-pressed={(options.languageAwareness??0)===level}
+                  onClick={()=>{
+                    if(level===(options.languageAwareness??0))return;
+                    if(snapshot&&candidates.length)optimizeParagraph(level,true);
+                    else setOptions(current=>({...current,languageAwareness:level}));
+                  }}>{level}</button>)}
+              </div>
+            </div>
+          </div>
+          {variantView==='grid'?<>
+            {originalVariant?.graphOnly&&<p className="graph-only-selection">Current layout selected in Graph.</p>}
+            <ImplicitVariants rows={visibleGroups} candidates={candidates} selected={selected} stage={activeStage}
+              busy={busy} unavailable={unavailable} choose={chooseVariant} refine={refineVariant} stagesFor={stagesFor}/>
+          </>:<VariantGraph entries={graphEntries} selected={selectedCandidate} busy={busy}
+            choose={chooseGraphVariant}
+            inspect={entry=>{
+              setPreviewMode('analysis');setPreviewSide('Variant');
+              const finding=entry.report?.findings.find(f=>f.issue==='missedBreak'||f.issue==='group');
+              if(finding)showProof({side:'Variant',id:finding.id,ranges:finding.ranges});
+              else if(inspector.current)inspector.current.open=true;
+            }}/>}
         </div>
         <div className="variant-status" data-active={activeStatus}>
           {activeStatus&&<span className="search-activity" role="progressbar"
@@ -310,7 +362,7 @@ function App() {
         </div>
         {snapshot&&<div className="solution-readouts">
           {candidate&&!candidate.partial&&!searching&&<details className="result-details">
-            <summary>Variant {variantNumber}{activeStage?' '+ '+'.repeat(activeStage):''} details</summary>
+            <summary>{originalVariant?.graphOnly?'Graph layout':'Variant '+variantNumber}{activeStage?' '+ '+'.repeat(activeStage):''} details</summary>
             <VariantSettings candidate={candidate} snapshot={snapshot} number={variantNumber} hasLocks={locked.size>0}/>
             {candidate.rivers!==undefined&&<p className="river-count" title="Estimated tracks of word spaces across three or more lines">Space rivers <b>{candidate.rivers}</b></p>}
             <details><summary>Result line profile</summary><LineProfile lines={candidate.lines} zone={options.zone}/></details>
@@ -318,7 +370,7 @@ function App() {
           <SearchReadout stats={stats} snapshot={snapshot} candidate={candidate}/>
         </div>}
       </section>
-      <section className="preview-panel" aria-label="Text preview">
+      <section className="preview-panel" aria-label="Text preview" ref={previewPanel}>
         <div className="preview-heading">
           <div className="view-controls" role="group" aria-label="View controls">
             <button type="button" className="source-toggle" aria-label="Show result" aria-pressed={showingResult}

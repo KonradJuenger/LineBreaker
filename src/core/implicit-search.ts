@@ -4,10 +4,11 @@ import {layoutKey} from './diversity';
 import {paragraphHyphenCounts} from './typography';
 import {scalingAllowed} from './width-fit';
 
-type Intent=Pick<OptimizerOptions,'rhythm'|'zone'|'pattern'|'allowFrameReflow'>;
+type Intent=Pick<OptimizerOptions,'rhythm'|'zone'|'pattern'|'allowFrameReflow'|'languageAwareness'>;
 type Scope=DocumentSnapshot['selection'];
 const typographyAxes=['tracking','widthScale'] as const;
 export const IMPLICIT_VARIANTS_PER_GROUP=4;
+export const IMPLICIT_GRAPH_EXTRAS_PER_GROUP=4;
 export const IMPLICIT_HYPHEN_BUDGETS=[1,2,3,undefined] as const;
 export type ImplicitHyphenBudget=typeof IMPLICIT_HYPHEN_BUDGETS[number];
 
@@ -35,7 +36,7 @@ export function implicitGroup(options:OptimizerOptions){
 
 /** Automatic searches share the reader's intent and a common ranking target. */
 export function implicitReferenceOptions(intent:Intent):OptimizerOptions{
-  return {...structuredClone(DEFAULTS),rhythm:intent.rhythm,zone:intent.zone,pattern:[...intent.pattern],allowFrameReflow:intent.allowFrameReflow??false};
+  return {...structuredClone(DEFAULTS),rhythm:intent.rhythm,zone:intent.zone,pattern:[...intent.pattern],allowFrameReflow:intent.allowFrameReflow??false,languageAwareness:intent.languageAwareness??0};
 }
 
 export function implicitSettings(intent:Intent):OptimizerOptions[]{
@@ -63,7 +64,7 @@ export function selectImplicitCandidates(candidates:Candidate[],limit:number,sco
   return selected;
 }
 
-export function groupImplicitCandidates(candidates:Candidate[],scope:Scope,plans:OptimizerOptions[]){
+export function groupImplicitCandidates(candidates:Candidate[],scope:Scope,plans:OptimizerOptions[],graph=false){
   const usage=candidates.map(candidate=>{
     const active=candidate.lines.filter(line=>line.begin>=scope.begin&&line.begin<scope.end);
     const mostHyphens=Math.max(0,...paragraphHyphenCounts(active).values());
@@ -75,8 +76,17 @@ export function groupImplicitCandidates(candidates:Candidate[],scope:Scope,plans
     const eligible=usage.filter(({mostHyphens,active})=>mostHyphens<=cap&&active.every(line=>
       (enabled?line.tracking>=min-1e-8&&line.tracking<=max+1e-8:Math.abs(line.tracking)<1e-8)&&scalingAllowed(line,options)));
     // Sampled searches can miss a good layout. Every row may use the layouts its permissions admit.
-    return selectImplicitCandidates(eligible.map(({candidate})=>candidate),IMPLICIT_VARIANTS_PER_GROUP,scope)
-      .map(candidate=>({...candidate,options}));
+    const pool=eligible.map(({candidate})=>candidate);
+    const grid=selectImplicitCandidates(pool,IMPLICIT_VARIANTS_PER_GROUP,scope);
+    if(!graph)return grid.map(candidate=>({...candidate,options}));
+    const keys=new Set(grid.map(candidate=>layoutKey(candidate,scope)));
+    const extras=[...pool].sort((a,b)=>(a.comparison?.reading??Infinity)-(b.comparison?.reading??Infinity)||
+      (a.comparison?.visual??a.score)-(b.comparison?.visual??b.score)||a.score-b.score).filter(candidate=>{
+      const key=layoutKey(candidate,scope);
+      if(keys.has(key))return false;
+      keys.add(key);return true;
+    }).slice(0,IMPLICIT_GRAPH_EXTRAS_PER_GROUP);
+    return [...grid.map(candidate=>({...candidate,options})),...extras.map(candidate=>({...candidate,options,graphOnly:true}))];
   })
     .sort((a,b)=>a.score-b.score||a.changes-b.changes);
 }

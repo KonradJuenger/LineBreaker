@@ -1,5 +1,6 @@
 import type { OptimizerOptions } from './types';
 export const DEFAULTS: OptimizerOptions = {
+  languageAwareness: 0,
   avoidRivers: true, avoidShortEndings: true, preferPunctuation: true,
   rhythm: 'natural', zone: 0.15, strength: 1, tolerance: 0.02,
   anchorRhythm: false, fitTypography: true,
@@ -26,6 +27,8 @@ export function validateOptions(value: unknown): OptimizerOptions {
   if (!o.exceptions || typeof o.exceptions !== 'object' || Array.isArray(o.exceptions) || !Array.isArray(o.forbidden) || o.forbidden.some(x => typeof x !== 'string')) throw new Error('Invalid word exceptions.');
   for (const [word, divided] of Object.entries(o.exceptions)) if (typeof divided !== 'string' || divided.replaceAll('|', '') !== word || !divided.includes('|')) throw new Error(`Use | to mark approved divisions in “${word}”.`);
   const {previewUpdatesPerSecond: _legacyRate,fontScale: _legacyFontScale,...saved}=structuredClone(o as OptimizerOptions & {previewUpdatesPerSecond?:unknown;fontScale?:unknown});
+  if(saved.languageAwareness===undefined)saved.languageAwareness=0;
+  if(![0,1,2].includes(saved.languageAwareness))throw new Error('Invalid language awareness level.');
   for(const key of ['avoidRivers','avoidShortEndings','preferPunctuation','anchorRhythm','fitTypography','allowFrameReflow'] as const){
     if(saved[key]===undefined)saved[key]=DEFAULTS[key];
     if(typeof saved[key]!=='boolean')throw new Error(`Invalid ${key}.`);

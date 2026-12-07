@@ -28,6 +28,16 @@ Original and Result share a hideable strip of line measurements anchored to thei
 
 The variant grid stays near the top of the composition pane beneath rhythm and Flatterzone. The hyphen limit sits directly above the grid and switches between result sets. The grid runs from fewer to wider permissions vertically and from lower to higher cost across four columns. Each result pairs its score with a control that cycles through +, ++, and +++ refinements. Variant details show its limits, actual adjustments, and cost breakdown.
 
+Grid and Graph share selection and layout actions. Language awareness sits with the hyphen limit. Level 0 uses the original scoring, while levels 1 and 2 give progressively more weight to reading cues. A level is searched on first use and cached for the current capture and settings.
+
+Switching from Grid to Graph centers the active layout at 400% zoom.
+
+Graph can retain four additional distinct wraps per permission row alongside the Grid results. The selected marker uses a stronger fill and outline on its glyph, and a darker score.
+
+Graph uses a white, unframed field with evenly spaced black registration crosses. Its desktop pane widens based on the document measure, with the result next to it. Clicking a marker shows its text immediately. Lower visual cost sits higher. The horizontal axis is labeled Reading cost or Changes used. Only numeric axis ticks use pale cyan tags. Pinch zoom follows the gesture center. Zoom buttons center on the selected layout when visible. Dragging anywhere in the plot pans, including from a marker. The percentage button resets the view.
+
+Small squares, triangles, diamonds and octagons use translucent neon fills and sharp strokes to identify the four typography permission tiers. A slit indicates that hyphenation was allowed. Scores appear above their markers and refinements below from 150% zoom, wherever they fit. Violet ticks show discretionary hyphens used, and T and W show applied tracking and width changes. At 290% and above, overlapping markers spread into rectangular slots with room for all their labels. As the graph zooms out, glyphs pull progressively closer to their score coordinates, where they can partially overlap. The popup identifies the hovered or selected layout at every zoom level. Fine leader lines connect displaced markers to their coordinates. A dashed Pareto frontier connects the original coordinates.
+
 In Result, a neon cyan outline and lock icon appear on paragraph hover or keyboard focus. A click or keyboard activation pins the paragraph's line breaks and typography. Locked paragraphs keep their outline when the variant changes. Clicking again unlocks the paragraph.
 
 ## Measurements and motion

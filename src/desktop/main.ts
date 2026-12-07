@@ -16,9 +16,12 @@ import {reportCandidate} from '../core/candidate-report';
 import {implicitGroup,implicitReferenceOptions,selectImplicitCandidates} from '../core/implicit-search';
 import {refinementDiscounts,refinementProfile,refinementSearchOptions} from '../core/metric-profile';
 import {withParagraphLocks,type ParagraphLocks} from '../core/paragraph-locks';
+import {layoutKey} from '../core/diversity';
 let window: BrowserWindow; let snapshot: DocumentSnapshot | null = null;
 let worker: Worker | null = null; let candidates: Candidate[] = []; const bindings: FontBinding[] = [];
 let searchResults:OptimizationResult={candidates:[],refinements:[]};
+const languageResults=new Map<number,OptimizationResult>();
+let languageCacheKey='';
 let paragraphLocks=new Map<number,LineMeasurement[]>();
 let affinity: AffinityService; let activeOperation = false; let cancelled = false;
 // Keep existing presets, font mappings and Chromium storage across the rename.
@@ -40,15 +43,18 @@ function clearResults(){
   candidates=[];
   searchResults={candidates:[],refinements:[]};
   paragraphLocks.clear();
+  languageResults.clear();languageCacheKey='';
 }
-function composeResults(captured:DocumentSnapshot,results:OptimizationResult,locks:ParagraphLocks,keep?:Candidate):OptimizationResult{
+async function composeResults(captured:DocumentSnapshot,results:OptimizationResult,locks:ParagraphLocks,keep?:Candidate):Promise<OptimizationResult>{
   const unavailable:string[]=[];
+  const engine=locks.size?await makeMeasure(captured,bindings):undefined;
   const compose=(candidate:Candidate)=>{
-    const result=candidate.id===keep?.id?keep:withParagraphLocks(captured,candidate,locks);
+    const result=candidate.id===keep?.id?keep:withParagraphLocks(captured,candidate,locks,engine?.measure);
     if(!result)unavailable.push(candidate.id);
     return result??candidate;
   };
-  return {candidates:results.candidates.map(compose),refinements:results.refinements.map(compose),unavailable,lockedParagraphs:[...locks.keys()]};
+  try{return {candidates:results.candidates.map(compose),refinements:results.refinements.map(compose),unavailable,lockedParagraphs:[...locks.keys()]};}
+  finally{engine?.dispose();}
 }
 function setResults(results:OptimizationResult){
   const unavailable=new Set(results.unavailable);
@@ -84,9 +90,12 @@ async function prepareRefinements(captured:DocumentSnapshot,originals:Candidate[
   const refinements:Candidate[]=[];
   let engine:Awaited<ReturnType<typeof makeMeasure>>|undefined;
   try{
+    if(originals.length)engine=await makeMeasure(captured,bindings);
     for(const [key,row] of rows){
       checkCancelled();
+      row.sort((a,b)=>Number(!!a.graphOnly)-Number(!!b.graphOnly)||a.score-b.score||a.changes-b.changes);
       const base=row[0].options;
+      const gridCount=row.filter(candidate=>!candidate.graphOnly).length;
       const discounts=refinementDiscounts(base);
       for(const stage of [1,2] as const){
         const options=refinementSearchOptions(base,stage);
@@ -99,13 +108,17 @@ async function prepareRefinements(captured:DocumentSnapshot,originals:Candidate[
             const previous=candidate.lines[i-1];
             return options.maxHyphens!==1||previous?.paragraph!==line.paragraph||divisionEnding(previous)===null;
           });
-          if(withinLimit)pool.push(reportCandidate(captured,{...candidate,options},profile));
+          if(withinLimit)pool.push(reportCandidate(captured,{...candidate,options},profile,engine?.measure));
         }
-        const ranked=selectImplicitCandidates(pool,row.length,captured.selection);
-        if(!ranked.length)continue;
+        const gridRanked=selectImplicitCandidates(pool.filter(candidate=>!candidate.graphOnly),gridCount,captured.selection);
+        const gridKeys=new Set(gridRanked.map(candidate=>layoutKey(candidate,captured.selection)));
+        const graphRanked=selectImplicitCandidates(pool.filter(candidate=>!gridKeys.has(layoutKey(candidate,captured.selection))),
+          row.length-gridCount,captured.selection);
         for(const [index,original] of row.entries()){
-          const layout=ranked[index]??ranked.at(-1)!;
-          const offered:Candidate={...layout,id:original.id+'+'.repeat(stage),searchMode:original.searchMode,
+          const layout=original.graphOnly?graphRanked[index-gridCount]:
+            gridRanked[index]??gridRanked.at(-1);
+          if(!layout)continue;
+          const offered:Candidate={...layout,id:original.id+'+'.repeat(stage),searchMode:original.searchMode,graphOnly:original.graphOnly,
             refinement:{originalId:original.id,stage,discounts}};
           refinements.push(offered);
           if(stage!==2)continue;
@@ -121,7 +134,7 @@ async function prepareRefinements(captured:DocumentSnapshot,originals:Candidate[
           const changes=lines.filter(line=>line.begin>=captured.selection.begin&&line.begin<captured.selection.end&&
             (line.hyphen||line.tracking!==0||line.widthScale!==1)).length;
           refinements.push(reportCandidate(captured,{...offered,id:original.id+'+++',lines,changes,options:adjusted,breakOnly:false,
-            refinement:{originalId:original.id,stage:3,discounts,trackingFit:fit?.refinement}}));
+            refinement:{originalId:original.id,stage:3,discounts,trackingFit:fit?.refinement}},undefined,measure));
         }
       }
     }
@@ -131,15 +144,22 @@ async function prepareRefinements(captured:DocumentSnapshot,originals:Candidate[
 async function verifySelection(captured:DocumentSnapshot,candidate:Candidate):Promise<Candidate>{
   if(candidate.status!=='estimated')return candidate;
   progress('Verifying in Affinity…');
-  const checked=await affinity.verify(captured,candidate);
+  let checked=await affinity.verify(captured,candidate);
+  if(checked.status==='verified'){
+    const engine=await makeMeasure(captured,bindings);
+    try{checked=reportCandidate(captured,checked,undefined,engine.measure);}finally{engine.dispose();}
+  }
   checkCancelled();
   const updated=checked.status==='rejected'
     ?{...checked,pdf:undefined,reason:`${checked.reason??'Affinity could not reproduce this variant.'} Try another variant.`}
     :checked;
   candidates=candidates.map(entry=>entry.id===updated.id?updated:entry);
   if(!paragraphLocks.size){
+    const previous=searchResults;
     searchResults={candidates:searchResults.candidates.map(entry=>entry.id===updated.id?updated:entry),
       refinements:searchResults.refinements.map(entry=>entry.id===updated.id?updated:entry)};
+    const level=candidate.options.languageAwareness??0;
+    if(languageResults.get(level)===previous)languageResults.set(level,searchResults);
   }
   return updated;
 }
@@ -240,10 +260,22 @@ if(primaryInstance)app.whenReady().then(async () => {
     const {openSync}=await import('fontkit');const parsed = openSync(result.filePaths[0]); const fonts = 'fonts' in parsed ? parsed.fonts : [parsed];
     fonts.forEach((font, index) => { const old = bindings.findIndex(b => b.postscript === font.postscriptName); if (old >= 0) bindings.splice(old, 1); bindings.push({ postscript: font.postscriptName, path: result.filePaths[0], index }); }); await save(); return fonts.map(f => f.postscriptName).join(', ');
   });
-  ipcMain.handle('optimize', async (_event, input) => exclusive(async ():Promise<OptimizationResult> => {
+  ipcMain.handle('optimize', async (_event, input, reuse) => exclusive(async ():Promise<OptimizationResult> => {
     if (!snapshot) throw new Error('Capture a frame or open a study first.');
     const captured=snapshot;
-    const options=implicitReferenceOptions(validateOptions(input));progress('Searching line breaks…');
+    const options=implicitReferenceOptions(validateOptions(input));
+    const level=options.languageAwareness??0;
+    const key=JSON.stringify([captured.fingerprint,bindings,{...options,languageAwareness:0}]);
+    const cached=reuse===true&&key===languageCacheKey?languageResults.get(level):undefined;
+    if(cached){
+      const results=await composeResults(captured,cached,paragraphLocks);
+      checkCancelled();
+      if(!results.candidates.some(candidate=>!results.unavailable?.includes(candidate.id)))throw new Error('No layout fits with the locked paragraphs.');
+      searchResults=cached;setResults(results);
+      progress('Restored language level '+level,1,1);
+      return results;
+    }
+    progress('Searching line breaks…');
     const {candidates:estimated,stages}=await searchWorker(captured,options);
     checkCancelled();
     const searchId=randomUUID();
@@ -253,10 +285,13 @@ if(primaryInstance)app.whenReady().then(async () => {
     const refinements=await prepareRefinements(captured,originals,stages);
     checkCancelled();
     const base={candidates:originals,refinements};
-    const results=composeResults(captured,base,paragraphLocks);
+    const results=await composeResults(captured,base,paragraphLocks);
+    checkCancelled();
     const count=originals.filter(candidate=>!results.unavailable?.includes(candidate.id)).length;
     if(!count)throw new Error('The new layouts do not fit with the locked paragraphs. Unlock a paragraph and try again.');
     searchResults=base;
+    if(key!==languageCacheKey){languageResults.clear();languageCacheKey=key;}
+    languageResults.set(level,base);
     setResults(results);
     progress(`${count} estimated candidates`,1,1);
     return results;
@@ -273,7 +308,7 @@ if(primaryInstance)app.whenReady().then(async () => {
       if(!lines.length)throw new Error('No visible lines to lock.');
       locks.set(paragraph,lines);
     }
-    const results=composeResults(snapshot,searchResults,locks,unlocking?undefined:candidate);
+    const results=await composeResults(snapshot,searchResults,locks,unlocking?undefined:candidate);
     paragraphLocks=locks;
     setResults(results);
     return results;

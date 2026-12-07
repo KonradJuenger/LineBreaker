@@ -12,9 +12,10 @@ const {values}=parseArgs({options:{
   suite:{type:'string',default:'quick'}, case:{type:'string'}, profile:{type:'string'},
   out:{type:'string',default:'.flatterwerk/quality'}, legacy:{type:'string',default:'.flatterwerk/flattersatz-legacy-worker.cjs'},
   serif:{type:'string'}, sans:{type:'string'},
-  text:{type:'string'}, language:{type:'string',default:'en-us'}, width:{type:'string'},
+  text:{type:'string'}, language:{type:'string',default:'en-us'}, width:{type:'string'}, awareness:{type:'string',default:'0'},
 }});
 if(!['quick','full'].includes(values.suite))throw new Error('Use --suite quick or --suite full.');
+if(!['0','1','2'].includes(values.awareness))throw new Error('Use --awareness 0, 1 or 2.');
 const work=resolve('.flatterwerk');
 const out=resolve(values.out);
 await Promise.all([mkdir(work,{recursive:true}),mkdir(out,{recursive:true})]);
@@ -91,7 +92,7 @@ for(const font of (values.suite==='quick'?fonts.slice(0,1):fonts)){
   const bindings=[{postscript:font.family,path:font.path,index:0}];
   for(const entry of selected)for(const width of widths){
     const snapshot=snapshotFor(entry,width,font);
-    const options={...DEFAULTS,language:entry.language,maxHyphens:hasLegacy?10:null};
+    const options={...DEFAULTS,language:entry.language,languageAwareness:Number(values.awareness),maxHyphens:hasLegacy?10:null};
     const input={snapshot,options,bindings,profile};
     const engine=await makeMeasure(snapshot,bindings);
     try{
