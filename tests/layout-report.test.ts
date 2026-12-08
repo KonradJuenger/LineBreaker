@@ -13,6 +13,25 @@ const row=(i:number,fields:Partial<LineMeasurement>={}):LineMeasurement=>({
 });
 const style:ParagraphStyle={begin:0,end:100,left:0,right:0,first:0,leading:14,before:0,after:0};
 
+it('separates a coherent placement shift from a centered shape error and scores alternate geometry at the same reference',()=>{
+  const snapshot={selection} as DocumentSnapshot;
+  const options={...DEFAULTS,rhythm:'long-short' as const};
+  const score=(widths:number[],zone=.15,measureInset=0)=>reportCandidate(snapshot,{
+    id:'geometry',options:{...options,zone},referenceZone:.15,measureInset,status:'estimated',score:0,changes:0,
+    lines:widths.map((width,i)=>row(i,{width,available:100-measureInset,measureInset})),
+  }).comparison!;
+  const shifted=score([98,83,98,83]);
+  const centered=score([99,86,99,86]);
+  expect(shifted.rag).toEqual({placement:4,shape:0,defects:0,rivers:0});
+  expect(centered.rag).toEqual({placement:0,shape:2,defects:0,rivers:0});
+  expect(score([98,83,98,83],.2,2)).toEqual(shifted);
+});
+
+it('reports the measured Flatterzone depth and the applied measure reduction for each line',()=>{
+  const analysis=analyzeLayout([row(0,{available:95,width:80,measureInset:5})],{...DEFAULTS,zone:.2},selection);
+  expect(analysis.lines[0].fit).toMatchObject({available:95,measureInset:5,zonePercent:20,zoneDepth:19});
+});
+
 it('discounts the permitted moves at each stage and keeps the second-stage costs for the tracking pass',()=>{
   const options={...DEFAULTS,tracking:{enabled:true,min:-6,max:6},widthScale:{enabled:true,min:.99,max:1.01}};
   const discounts=refinementDiscounts(options);
@@ -152,26 +171,44 @@ it('scores the actual typography changes independently of language findings and 
   expect(bare.comparison?.reading).toBe(0);
   const tracked=[{...lines[0],tracking:6},lines[1]];
   const scaled=[{...tracked[0],widthScale:1.01},lines[1]];
-  expect(score(tracked).comparison?.reading).toBeCloseTo(.54);
-  expect(score(scaled).comparison?.reading).toBeCloseTo(1.38);
+  expect(score(tracked).comparison?.reading).toBeCloseTo(.052);
+  expect(score(scaled).comparison?.reading).toBeCloseTo(.128);
   expect(score(scaled,true).comparison).toEqual(score(scaled).comparison);
   expect(score([{...tracked[0],begin:selection.end},lines[1]]).comparison?.reading).toBe(0);
 });
 
-it('measures patterned layouts against their targets even when the optimizer prefers an even edge',()=>{
+it('prefers a coherent shift to a closer but erratic fit and still rewards exact targets',()=>{
   const score=(widths:number[],rhythm=DEFAULTS.rhythm)=>reportCandidate({selection} as DocumentSnapshot,{
     id:'comparison',lines:widths.map((width,i)=>row(i,{width,final:i===widths.length-1})),
-    options:{...DEFAULTS,rhythm,zone:.2},score:0,changes:0,status:'estimated',
+    options:{...DEFAULTS,rhythm,zone:.15},score:0,changes:0,status:'estimated',
   });
-  const perfect=score([80,100,100,35],'custom');
-  const close=score([85,95,95,35],'custom');
-  const even=score([80,80,80,35],'custom');
+  const perfect=score([100,85,100,85,35],'long-short');
+  const shifted=score([98,83,98,83,35],'long-short');
+  const erratic=score([100,87,98,83,35],'long-short');
   expect(perfect.comparison?.visual).toBeCloseTo(0);
-  expect(close.comparison?.visual).toBeCloseTo(5);
-  expect(even.report?.paragraphs[0].rhythm).toBe('even');
-  expect(even.comparison?.visual).toBeCloseTo(Math.sqrt(800/3));
-  expect(score([100,80,100,35],'alternating').comparison?.visual).toBeCloseTo(0);
-  expect(score([100,80,100,35],'short-long').comparison?.visual).toBeCloseTo(20);
+  expect(shifted.comparison?.visual).toBeCloseTo(4);
+  expect(erratic.comparison?.visual).toBeGreaterThan(shifted.comparison!.visual);
+  expect(score([100,85,100,35],'alternating').comparison?.visual).toBeCloseTo(0);
+  expect(score([100,85,100,35],'short-long').comparison?.visual).toBeGreaterThan(0);
+});
+
+it('charges consistent tracking equally across wraps and gives additional weight to changes between lines',()=>{
+  const score=(texts:string[],tracking:number[])=>reportCandidate({selection} as DocumentSnapshot,{
+    id:'tracking',lines:texts.map((text,index)=>row(index,{text,tracking:tracking[index]})),
+    options:DEFAULTS,score:0,changes:0,status:'estimated'
+  }).comparison!.reading;
+  expect(score(['abcdef'],[6])).toBeCloseTo(score(['abc','def'],[6,6]));
+  expect(score(['abc','def'],[6,-6])).toBeGreaterThan(score(['abc','def'],[6,6]));
+});
+
+it('penalizes an aligned river in an otherwise exact pattern',()=>{
+  const score=(offsets:number[])=>reportCandidate({selection} as DocumentSnapshot,{
+    id:'river',lines:offsets.map((left,index)=>row(index,{width:index===1?85:100,
+      wordGaps:[{left,right:left+4}],gapSource:'shaped estimate'})),
+    options:{...DEFAULTS,rhythm:'long-short'},score:0,changes:0,status:'estimated'
+  }).comparison!.visual;
+  expect(score([20,40,60])).toBeCloseTo(0);
+  expect(score([20,20,20])).toBeGreaterThan(0);
 });
 
 it('labels spacing provenance and distinguishes a missing measurement from zero rivers',()=>{

@@ -28,7 +28,7 @@ test('compares implicit variants beside the text and keeps locked paragraphs thr
     await expect(page.getByRole('banner')).toHaveCSS('background-color','rgb(255, 255, 255)');
     await expect(page.getByRole('group',{name:'Search mode'})).toHaveCount(0);
     await expect(page.getByRole('complementary')).toHaveCount(0);
-    await expect(grid.locator('tbody')).toHaveCount(8);
+    await expect(grid.locator('tbody')).toHaveCount(9);
     await expect(optimize).toBeDisabled();
     const [gridBounds,previewBounds]=await Promise.all([grid.boundingBox(),preview.boundingBox()]);
     expect(gridBounds!.x+gridBounds!.width).toBeLessThan(previewBounds!.x);
@@ -102,8 +102,9 @@ test('compares implicit variants beside the text and keeps locked paragraphs thr
     await expect(text).toHaveAttribute('aria-pressed','true');
     await expect(preview.getByRole('region',{name:'Result line metrics'}).getByRole('button').first()).toBeVisible();
     const phases=await page.evaluate(()=>window.searchStages);
-    expect(phases.some(phase=>phase.startsWith('Searching + variants'))).toBe(true);
-    expect(phases.some(phase=>phase.startsWith('Searching ++ variants'))).toBe(true);
+    expect(phases.some(phase=>phase.startsWith('Testing breakpoints'))).toBe(true);
+    expect(phases.some(phase=>phase.startsWith('Fitting line typography'))).toBe(true);
+    expect(phases).toContain('Preparing tracking refinements…');
 
     const groups=grid.locator('tbody');
     for(const group of await groups.all()){
@@ -112,6 +113,11 @@ test('compares implicit variants beside the text and keeps locked paragraphs thr
       expect(scores).toEqual([...scores].sort((a,b)=>a-b));
     }
     const choices=groups.first().getByRole('button',{name:/, cost /});
+    await choices.first().click();
+    const resultRail=preview.getByRole('region',{name:'Result line metrics'});
+    await expect(resultRail.locator('[data-metric=depth], [data-metric=measure]')).toHaveCount(0);
+    await grid.getByRole('button',{name:/^Flatterzone freedom, variant 1, cost /}).click();
+    await expect(resultRail.locator('[data-metric=depth]').first()).toHaveText(/^F[\d.]+%$/);
     await choices.first().click();
     const paragraph=(number:number)=>paper.locator('.line[data-paragraph="'+number+'"]').evaluateAll(lines=>
       lines.map(line=>({text:line.textContent,transform:(line as HTMLElement).style.transform,tracking:getComputedStyle(line.firstElementChild!).letterSpacing})));

@@ -1,7 +1,8 @@
 import type {GeometrySource, LineMeasurement, OptimizerOptions} from '../shared/types';
 import {METRIC_PROFILE, type MetricProfile} from './metric-profile';
 import {analyzeRivers, bulgeProjection, describeDivision, divisionCost, divisionEnding, edge, edgeRelation, fragmentCost, isSingleWord, letters, nearbyHyphenCost, paragraphCue, riverStepCost, shortEndingRatio, strandedAtEnd, strandedAtStart, wordGroupCost, type RiverPoint, type TypographyContext} from './typography';
-import {advanceRhythm,initialRhythmCosts,rhythmReading,rhythmResidual,target,type RhythmReading} from './rhythm';
+import {target,type RhythmReading} from './rhythm';
+import {ragFit} from './rag-fit';
 import {breakHints,missedBreaks} from './break-awareness';
 import type {Measure} from './search';
 
@@ -31,7 +32,8 @@ export interface LineFinding {
 type Evidence<T> = {status:'measured';value:T;source:GeometrySource} | {status:'unavailable'|'not applicable'};
 export interface LineReport extends Range {
   line:number; paragraph:number; final:boolean;
-  fit:{width:number; available:number; fill:number; start:number; end:number; unused:number; zoneShortfall:number; source:GeometrySource};
+  fit:{width:number; available:number; fill:number; start:number; end:number; unused:number; zoneShortfall:number;
+    measureInset:number; zonePercent:number; zoneDepth:number; source:GeometrySource};
   edge:{previous:number|null; next:number|null; cut:number; projection:number; flatRun:number; monotonicRun:number; turningPoint:boolean};
   lastToken:{text:string; letters:number; width:Evidence<number>; gapBefore:Evidence<number>};
   division:{kind:NonNullable<LineMeasurement['breakKind']>; word:string|null; offset:number|null; before:number|null; after:number|null; streak:number; repeated:boolean};
@@ -74,10 +76,12 @@ function lineTypography(line:LineMeasurement,context:TypographyContext):LineRepo
     :{tracking:[minTracking,maxTracking],widthScale:[minScale,maxScale]};
 }
 
-export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,selection:Range,context:TypographyContext={},profile:MetricProfile=METRIC_PROFILE,measureWidth?:Measure):LayoutReport{
+export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,selection:Range,context:TypographyContext={},profile:MetricProfile=METRIC_PROFILE,measureWidth?:Measure,
+  evaluation?:{rivers:RiverPoint[][];readings:ReadonlyMap<number,RhythmReading>}):LayoutReport{
   const hints=breakHints(context,options.language);
-  const findings:LineFinding[]=[],rivers:RiverPoint[][]=[];
-  analyzeRivers(lines,selection,rivers,profile);
+  const findings:LineFinding[]=[],rivers:RiverPoint[][]=evaluation?.rivers??[];
+  if(!evaluation)analyzeRivers(lines,selection,rivers,profile,context.frames);
+  const readings=evaluation?.readings??ragFit(lines,options,selection,context.frames).readings;
   const riverDepth=new Map<number,number>();
   for(const path of rivers)for(const item of path)riverDepth.set(item.line,Math.max(riverDepth.get(item.line)??0,path.length));
   const inside=(i:number)=>lines[i].begin>=selection.begin&&lines[i].begin<selection.end;
@@ -100,11 +104,10 @@ export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,s
     while(end<lines.length&&lines[end].paragraph===lines[start].paragraph)end++;
     const style=context.paragraphs?.[lines[start].paragraph];
     const measure=Math.max(1,style&&context.frame?context.frame.width-style.left-style.right:Math.max(...lines.slice(start,end).map(l=>l.available)));
-    const paragraph=lines.slice(start,end);
     const finalAt=(i:number)=>lines[i].breakKind==='forced'?false:lines[i].final;
     const eligible=(i:number)=>i>=start&&i<end&&(options.includeFinal||!finalAt(i));
     const rhythm=options.rhythm!=='natural'||options.anchorRhythm
-      ?rhythmReading(paragraph.reduce((costs,line,index)=>advanceRhythm(costs,line,paragraph[index-1],index,options,profile),initialRhythmCosts),options)
+      ?readings.get(lines[start].paragraph)
       :undefined;
     let streak=0,flatStart=start,stepStart=start,stepDirection=0,lastEnding:string|null=null,hyphenStart=-1;
     const run=(issue:'even'|'staircase',first:number,last:number)=>{
@@ -159,7 +162,8 @@ export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,s
       };
       const report:LineReport={
         line:i,begin:line.begin,end:line.end,paragraph:line.paragraph,final,
-        fit:{width,available:line.available,fill,start:line.x,end:right,unused:line.available-width,zoneShortfall:Math.max(0,rg-right),source:geometrySource},
+        fit:{width,available:line.available,fill,start:line.x,end:right,unused:line.available-width,zoneShortfall:Math.max(0,rg-right),
+          measureInset:line.measureInset??0,zonePercent:options.zone*100,zoneDepth:band,source:geometrySource},
         edge:{previous:hasPrev?right-edge(prev):null,next:hasNext?edge(next)-right:null,cut:(relation?.cut??0)*comparisonMeasure,projection:(relation?.projection??0)*comparisonMeasure,flatRun:0,monotonicRun:0,turningPoint:relation?.turn??false},
         lastToken:{text:token,letters:tokenLetters,width:token&&token===line.text.trim()?{status:'measured',value:width,source:geometrySource}
           :lastGap?{status:'measured',value:width-lastGap.right,source:gapSource}:{status:'unavailable'},gapBefore:tokenGap},
@@ -222,12 +226,10 @@ export function analyzeLayout(lines:LineMeasurement[],options:OptimizerOptions,s
           add('short',i,right,rg,{shortfallPt:report.fit.zoneShortfall},0);
         if(rhythm&&options.strength>0){
           const wanted=target(options,i-start,line.available,rhythm);
-          const residual=rhythm==='even'?rhythmResidual(line,i>start?prev:undefined,i-start,options,rhythm):
-            {target:wanted,error:line.width-wanted,measure:line.available};
-          const threshold=options.anchorRhythm ? .005 : rhythm==='even'?Math.min(options.tolerance,.005):Math.max(profile.nearEdge,options.tolerance);
-          if(residual&&Math.abs(residual.error)/residual.measure>threshold){
-            add('rhythm',i,right,line.x+residual.target,{targetPt:residual.target,errorPt:residual.error,
-              reference:rhythm==='even'?'even rhythm':'Flatterzone target'},0,'note');
+          const error=line.width-wanted;
+          const threshold=options.anchorRhythm ? .005 : Math.max(profile.nearEdge,options.tolerance);
+          if(Math.abs(error)/line.available>threshold){
+            add('rhythm',i,right,line.x+wanted,{targetPt:wanted,errorPt:error,reference:'Flatterzone target'},0,'note');
           }
         }
       }

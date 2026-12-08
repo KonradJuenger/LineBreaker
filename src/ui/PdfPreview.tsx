@@ -15,6 +15,7 @@ type Props = {
   darkPaper:boolean;
   lines?:LineMeasurement[];
   options:OptimizerOptions;
+  measureInset?:number;
   showBlocks:boolean;
   showAnalysis:boolean;
   onZoneChange?:(zone:number)=>void;
@@ -25,7 +26,7 @@ type Props = {
   locks?:ParagraphLockControls;
 };
 
-export function PdfPreview({file,snapshot,darkPaper,lines,options,showBlocks,showAnalysis,onZoneChange,report,proof,side,rail,locks}:Props) {
+export function PdfPreview({file,snapshot,darkPaper,lines,options,measureInset=0,showBlocks,showAnalysis,onZoneChange,report,proof,side,rail,locks}:Props) {
   const {width,height}=snapshot.frame;
   const ref=useRef<HTMLCanvasElement>(null);
   const blocks=useRef<HTMLCanvasElement>(null);
@@ -102,7 +103,8 @@ export function PdfPreview({file,snapshot,darkPaper,lines,options,showBlocks,sho
       {ready&&analysis&&lines&&<AnalysisMarks analysis={analysis} lines={lines} baselineOffset={ready.baseline} xOffset={ready.xOffset} side={side} proof={proof}/>}
       {locks&&lines&&geometry?.file===file&&<ParagraphLocks snapshot={snapshot} lines={lines} controls={locks} baseline={geometry.baseline}/>}
       <LinkedFrames snapshot={snapshot}/>
-      {snapshot.frames?snapshot.frames.map(frame=><Flatterzone key={frame.nodeId} paper={paper} zone={options.zone} onChange={onZoneChange} bounds={{top:frame.top*previewScale,width:frame.width*previewScale,height:frame.height*previewScale}}/>):<Flatterzone paper={paper} zone={options.zone} onChange={onZoneChange}/>}
+      {snapshot.frames?snapshot.frames.map(frame=><Flatterzone key={frame.nodeId} paper={paper} zone={options.zone} onChange={onZoneChange} bounds={{top:frame.top*previewScale,width:(frame.width-measureInset)*previewScale,height:frame.height*previewScale}}/>):<Flatterzone paper={paper} zone={options.zone} onChange={onZoneChange}
+        bounds={measureInset?{top:0,width:(width-measureInset)*previewScale,height:height*previewScale}:undefined}/>}
       {rail&&lines&&geometry?.file===file&&<LineMetricsRail lines={lines} text={snapshot.text} report={report} rail={rail} baseline={geometry.baseline}/>}
       {error&&<p role="alert">{error}</p>}
   </div>;

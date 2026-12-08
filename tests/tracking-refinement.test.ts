@@ -38,11 +38,11 @@ it('uses the least total tracking for reachable even endings',()=>{
   expect(refined.lines.map(line=>line.tracking)).toEqual([3,0,-1]);
 });
 
-it('prefers a regular edge when the specified pattern is out of reach',()=>{
+it('improves the requested rhythm when an exact fit is out of reach',()=>{
   const refined=fit(rows([90,91,92]),'short-long',.25)!;
-  expect(refined.refinement).toMatchObject({after:0,evenFallback:true});
-  expect(refined.lines.map(line=>line.tracking)).toEqual([4,0,-4]);
-  expect(fit(rows([90,90]),'short-long',.25)).toBeUndefined();
+  expect(refined.refinement.evenFallback).toBe(false);
+  expect(refined.refinement.after).toBeLessThan(refined.refinement.before);
+  expect(refined.lines.map(line=>line.tracking)).toEqual([-6,6,-6]);
 });
 
 it('limits the adjustment and leaves unselected lines alone',()=>{

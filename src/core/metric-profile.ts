@@ -2,7 +2,7 @@ import type {OptimizerOptions,RefinementCost,RefinementStage} from '../shared/ty
 
 /** Version the thresholds and weights together so experiment outputs stay comparable. */
 export const METRIC_PROFILE = {
-  id: 'line-breaker-v2.1',
+  id: 'line-breaker-v3',
   nearEdge: .025,
   flatFill: .96,
   exposedEdge: .045,
@@ -11,7 +11,6 @@ export const METRIC_PROFILE = {
   paragraphCue: .04,
   preferredFragment: 4,
   weights: {
-    rhythmTarget: 8, rhythmStep: 2.5, evenFallback: 1.2, evenStep: 8, evenProjection: 16,
     lineCount: .35, zoneShortfall: 75, deepShortfall: 3600, setback: 18, cut: 600, shallowTurn: .4,
     flat: .55, stair: .45, bulge: 1.3, tip: 1.2,
     hyphen: .12, approvedHyphen: .04, literalHyphen: .03, hyphenRun: .35, repeated: .85, shortFragment: .10, singleLetter: 4,

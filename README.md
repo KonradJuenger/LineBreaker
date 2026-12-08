@@ -19,7 +19,7 @@ The optimizer runs locally. It uses **MCP for communication** and **Affinity's J
 - **Hyphenation:** offline German and English patterns, automatic language detection, and a per-paragraph hyphen limit. Consecutive and repeated hyphen endings cost more.
 - **Paragraph quality:** multiline paragraphs must end with at least two words. The solver checks visual paragraph cues, protects common word groups such as numbers with units, and weighs rivers of aligned word spaces. Variant details show the estimated river count.
 - **Distinct variants:** compare layouts with different line breaks. Tight constraints can leave fewer results to compare.
-- **Live feedback:** an activity indicator, live counters, and previews of promising layouts as the search progresses. The line-length graph shows how each line fits the Flatterzone.
+- **Live feedback:** the Graph plots scored layouts during Optimize. The search samples Flatterzone depths and measures with shallow passes, then fits and refines a shortlist instead of repeating the full search for each permission and refinement.
 - **Paragraph locks:** keep a result paragraph's line breaks and typography as you compare alternatives or search again.
 
 ## Requirements
@@ -63,9 +63,11 @@ Paragraph breaks, ordinary hyphens and current typography are preserved. Reset i
 
 The variant grid shows eight rows with the same rhythm, Flatterzone, and scoring rules. **Hyphens per paragraph** switches the hyphenation rows between 1, 2, 3, and Unlimited discretionary divisions per paragraph. Optimize prepares all four budgets and their refinement stages. The rows without hyphenation stay visible for comparison. Glyph scaling follows tracking and starts when tracking reaches the limit in the same direction. Open the variant details below the grid to see hyphen counts, typography adjustments, and the cost breakdown.
 
-In **Graph**, Reading cost is zero for a layout that keeps the source tracking and glyph widths and uses no discretionary hyphens. Each discretionary hyphen adds one point. Per-line tracking and scaling charges grow with the square of the change, so 6 units of tracking add 0.54 points and a 1% width change adds 0.84 points. Language findings remain visible in Analysis.
+In **Graph**, Typographic intervention is zero for a layout that keeps the source tracking and glyph widths and uses no discretionary hyphens. Each discretionary hyphen adds one point. Tracking and scaling charges grow with the square of the change and with the amount of text affected. Abrupt changes between neighboring lines also add cost. Language findings remain visible in Analysis.
 
-For a selected pattern, Visual cost is the root-mean-square miss from its line targets, in percent of each line's available width. Alternating rhythm uses the closer phase in each paragraph. Natural rhythm uses contour and spacing costs. The graph shows one marker per composition, preferring the lowest reading cost and then the stricter settings. Layouts with the same wraps and different typography can still be compared.
+**Rag fit** scores every result against the requested Flatterzone and captured measure. For a selected pattern, placement measures the average signed shift from the targets. Pattern shape measures how much the line endings vary around that shift. A coherent shift has a placement cost and zero shape cost. Deep cuts, unintended stairs, and rivers have separate penalties. Natural rhythm uses the Flatterzone and contour instead of prescribed steps. Lower costs plot higher.
+
+The **Flatterzone freedom** row follows **Line breaks only**, before hyphenation. It keeps whole words, source typography, and the captured measure. **+** gives 2.5 percentage points of freedom and **++** gives 5. Optimize samples both as shallower or deeper targets and as softer limits around the requested depth. Each sampled geometry also gets searches with hyphenation, uniform or fitted tracking, and glyph scaling. One traversal within each typography family keeps layouts across paragraph hyphen budgets. Whole-paragraph selections can also sample two narrower measures, up to 4% smaller. In the Graph, a ragged-edge icon marks freedom and an underline marks a narrower measure. All results share the same scoring reference and Pareto frontier. Selecting a result updates the guide, line metrics, and Analysis. Applying a narrower measure adds a right indent to whole paragraphs in Affinity while keeping the frame geometry.
 
 The activity indicator stays visible during search and verification. During search, the preview rotates through up to four of the lowest-cost complete layouts with Analysis visible, at up to eight updates per second. **Pause preview** freezes the displayed layout for inspection while the solver continues. The final result restores your selected preview mode.
 
@@ -79,7 +81,7 @@ Move the pointer over either preview to reveal the Flatterzone, then drag its in
 
 **Analysis** shows all finding categories and severities for the displayed text, with counts comparing the original and selected result. Every hyphenated break is marked and carries a cost. Hover a callout for an explanation. The finding index and line inspector sit below the preview. **Line metrics** shows a hideable strip beside either source. Its translucent labels flag applied tracking or scaling, hyphenated breaks, and Flatterzone shortfalls.
 
-A selected pattern puts the strongest weight on how closely endings reach their targets. A long line aims for the outer edge, a short line for the inner edge, and a medium line for the midpoint. The solver also compares the steps between neighboring lines. A steady inset edge can win when the pattern would fit poorly. Natural rhythm judges the contour without a fixed pattern.
+A long line aims for the outer edge, a short line for the inner edge, and a medium line for the midpoint. The solver also compares the steps between neighboring lines, so a coherent shift can beat a layout with smaller individual misses and uneven steps. Natural rhythm judges the contour without a fixed pattern.
 
 A clean hyphen costs 0.12 points. It can earn that cost back through a closer fit. Short fragments and successive or repeated divisions cost more. A pair with one intervening line also costs more as that line recedes inside its neighbors. This penalty includes visible literal hyphens and stays active in every refinement stage. Small tracking and width changes cost relatively little, and stronger changes get progressively more expensive.
 
@@ -122,6 +124,8 @@ Both checks compare line breaks by source character positions and ask Affinity w
 In one local run, the long alternating benchmark dropped from about 4.7 seconds to 0.29 seconds. A follow-up search for alternative breaks took about 38 ms with no new width measurements. These timings cover the optimizer. Affinity verification runs on demand.
 
 Use the quality runner with `--suite full` for all six passages, three measures, and Georgia and Arial. Use `--case` to repeat one passage, `--text` with `--language` and `--width` to measure your own text, or `--profile` to supply a JSON threshold and weight override. `--serif` and `--sans` accept local font files. The report records font hashes and marks the held-out passages. To compare a prior engine, supply its bundled desktop worker with `--legacy`. The current workspace has a pre-rewrite bundle at `.flatterwerk/flattersatz-legacy-worker.cjs`. A clean checkout can run the greedy and current comparison without that local artifact.
+
+Add `--frontier` to benchmark time to the first graph point and rag fit at matched intervention budgets. The report compares requested geometry, narrower measures, soft limits, and changed depth at both freedom levels. It counts which combinations reach the final candidate set. With a prior implicit-search worker bundle, the runner also compares the two runs at the prior worker's completion time.
 
 To run integration tests with Affinity open and MCP enabled:
 

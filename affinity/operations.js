@@ -166,6 +166,20 @@ function flatterwerkOperation(input) {
     const retained=(snapshot.reflowBreaks||[]).filter(pos=>pos<snapshot.selection.begin||pos>=snapshot.selection.end);
     for(const pos of snapshot.reflowBreaks||[])if(pos>=snapshot.selection.begin&&pos<snapshot.selection.end)builder.addCommand(DocumentCommand.createSetText(select(doc,frame,snapshot.positions[pos],snapshot.positions[pos+1]),' '));
     builder.addCommand(DocumentCommand.createFormatText(select(doc,frame,snapshot.positions[snapshot.selection.begin],snapshot.positions[snapshot.selection.end]),StoryDelta.createIsNoBreak(false)));
+    const narrowed=new Set();
+    for(const line of lines){
+      if(!line.measureInset||narrowed.has(line.paragraph))continue;
+      const paragraph=snapshot.paragraphs[line.paragraph];
+      if(paragraph.begin<snapshot.selection.begin||paragraph.end>snapshot.selection.end)throw new Error('A narrower measure requires a whole paragraph.');
+      const begin=snapshot.positions[paragraph.begin],end=snapshot.positions[paragraph.end];
+      for(const run of story.getParagraphAttRunsFrom(begin)){
+        const from=Math.max(run.begin,begin),to=Math.min(run.end,end);
+        if(from>=to)break;
+        const value=run.paragraphAtts.rightIndent+line.measureInset*doc.dpi/72;
+        builder.addCommand(DocumentCommand.createFormatText(select(doc,frame,from,to),StoryDelta.createRightIndent(value)));
+      }
+      narrowed.add(line.paragraph);
+    }
     // Keep source attributes; override only explicitly permitted dimensions.
     for(const line of lines) {
       for(const run of story.getGlyphAttRunsFrom(snapshot.positions[line.begin])) {

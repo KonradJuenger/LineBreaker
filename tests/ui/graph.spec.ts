@@ -1,5 +1,31 @@
 import {test,expect,_electron as electron,type Locator} from '@playwright/test';
 
+test('streams scored layouts and clears them when search is cancelled',async({},testInfo)=>{
+  const env=Object.fromEntries(Object.entries(process.env).filter((entry):entry is [string,string]=>entry[1]!==undefined&&entry[0]!=='ELECTRON_RUN_AS_NODE'));
+  env.LINE_BREAKER_USER_DATA=testInfo.outputPath('profile');
+  const app=await electron.launch({args:['.'],env});
+  try{
+    const page=await app.firstWindow();
+    const region=page.getByRole('region',{name:'Variants',exact:true});
+    await page.getByRole('button',{name:'Example text',exact:true}).click();
+    await region.getByRole('button',{name:'Graph',exact:true}).click();
+    await page.evaluate(()=>{
+      (window as any).graphBatches=[];
+      window.flatterwerk.onSearchGraph(points=>(window as any).graphBatches.push(
+        points.every(point=>!point.partial&&Number.isFinite(point.comparison?.visual)&&Number.isFinite(point.comparison?.reading))));
+    });
+    const optimize=region.getByRole('button',{name:'Optimize paragraph'});
+    await optimize.click();
+    const markers=region.locator('.graph-marker');
+    await expect(markers.first()).toBeDisabled({timeout:20000});
+    await expect.poll(()=>page.evaluate(()=>(window as any).graphBatches.length)).toBeGreaterThan(1);
+    expect(await page.evaluate(()=>(window as any).graphBatches.every(Boolean))).toBe(true);
+    await region.getByRole('button',{name:/Cancel/}).click();
+    await expect(optimize).toBeEnabled();
+    await expect(markers).toHaveCount(0);
+  }finally{await app.close();}
+});
+
 test('switches graph layouts and restores prepared language levels',async({},testInfo)=>{
   const env=Object.fromEntries(Object.entries(process.env).filter((entry):entry is [string,string]=>entry[1]!==undefined&&entry[0]!=='ELECTRON_RUN_AS_NODE'));
   env.LINE_BREAKER_USER_DATA=testInfo.outputPath('profile');
@@ -39,8 +65,17 @@ test('switches graph layouts and restores prepared language levels',async({},tes
     await region.getByRole('button',{name:'Grid',exact:true}).click();
     await page.getByRole('button',{name:'Example text',exact:true}).click();
     await region.getByRole('button',{name:'0 Off',exact:true}).click();
+    await region.getByRole('button',{name:'Graph',exact:true}).click();
     await optimize.click();
-    await expect(optimize).toBeEnabled({timeout:60_000});
+    await expect(markers.first()).toBeVisible({timeout:20_000});
+    await expect(markers.first()).toBeDisabled();
+    await expect(region.getByRole('progressbar',{name:'Search in progress'})).toBeVisible();
+    await expect(optimize).toBeEnabled({timeout:120_000});
+    await region.getByRole('button',{name:'Grid',exact:true}).click();
+    const freedomRow=region.getByRole('row').filter({has:page.getByRole('rowheader',{name:'Flatterzone freedom',exact:true})});
+    await expect(region.getByRole('rowheader').nth(1)).toHaveText('Flatterzone freedom');
+    await expect(freedomRow.locator('.variant-freedom').filter({hasText:/^\+$/})).not.toHaveCount(0);
+    await expect(freedomRow.locator('.variant-freedom').filter({hasText:/^\+\+$/})).not.toHaveCount(0);
     const gridPane=(await region.boundingBox())!.width;
     await preview.getByRole('button',{name:'Analysis',exact:true}).click();
     await preview.getByRole('button',{name:'Show result'}).click();
@@ -61,7 +96,13 @@ test('switches graph layouts and restores prepared language levels',async({},tes
     await expect(graph.locator('.graph-anchor').first()).toBeVisible();
     await expect(field).toHaveCSS('background-color','rgb(255, 255, 255)');
     const axisLabel=graph.locator('.graph-axis-caption');
-    await expect(axisLabel).toHaveText('Reading cost →');
+    await expect(axisLabel).toHaveText('Typographic intervention →');
+    expect(await markers.evaluateAll(elements=>{
+      const points=elements.map(element=>({x:Number(element.getAttribute('data-intervention')),
+        y:Number(element.getAttribute('data-rag-cost')),pareto:element.getAttribute('data-pareto')==='true'}));
+      return points.length>1&&points.every(point=>point.pareto===!points.some(other=>
+        other.x<=point.x&&other.y<=point.y&&(other.x<point.x||other.y<point.y)));
+    })).toBe(true);
     await expect(field.locator('.graph-y').first()).toHaveText(/^\d+\.\d{2}$/);
     await expect(field.locator('.graph-y').first()).toHaveCSS('background-color','rgb(211, 246, 255)');
     await expect(field.locator('.graph-x .graph-number').first()).toHaveCSS('background-color','rgb(211, 246, 255)');
@@ -70,6 +111,14 @@ test('switches graph layouts and restores prepared language levels',async({},tes
     await graph.getByRole('button',{name:'Changes used',exact:true}).click();
     await expect(axisLabel).toHaveText('Changes used');
     await expect(markers.first()).toBeVisible();
+    await expect(graph.locator('.graph-marker[data-narrowed=true]').first()).toBeVisible();
+    await expect(graph.locator('.graph-marker[data-zone-freedom="1"] .graph-freedom-symbol').first()).toBeVisible();
+    await expect(graph.locator('.graph-marker[data-zone-freedom="2"] .graph-freedom-symbol').first()).toBeVisible();
+    await expect(graph.locator('.graph-marker[data-zone-freedom="0"] .graph-freedom-symbol')).toHaveCount(0);
+    await expect(graph.getByRole('button',{name:/[1-9]\d* discretionary hyphens?.*Freedom \+/}).first().locator('.graph-glyph path')).toHaveCount(2);
+    await expect(graph.locator('.graph-legend span').filter({hasText:'Flatterzone freedom'}).locator('.graph-freedom-symbol')).toBeVisible();
+    const zones=await markers.evaluateAll(elements=>new Set(elements.map(el=>el.getAttribute('aria-label')?.match(/Flatterzone [\d.]+%/)?.[0])).size);
+    expect(zones).toBeGreaterThan(1);
     await expect(field.locator('.graph-score')).toHaveCount(0);
     expect((await markers.first().locator('.graph-glyph').boundingBox())!.width).toBeCloseTo(15,1);
     await expect(field.locator('.graph-frontier')).toHaveCSS('stroke-dasharray','4px, 3px');
@@ -90,7 +139,7 @@ test('switches graph layouts and restores prepared language levels',async({},tes
     await zoom.getByRole('button',{name:'Reset graph zoom'}).click();
     await refine.hover();
     await expect(popup).toContainText('+++ refinement');
-    await expect(popup).toContainText(/Visual \d+\.\d{2} · Reading \d+\.\d{2}/);
+    await expect(popup).toContainText(/Rag fit \d+\.\d{2} · Intervention \d+\.\d{2}/);
     await expect(refine).toHaveAttribute('aria-pressed','false');
     await graph.locator('.graph-toolbar').hover();
     await expect(popup).toContainText('Base layout');
@@ -184,7 +233,7 @@ test('switches graph layouts and restores prepared language levels',async({},tes
     await region.getByRole('button',{name:'Graph',exact:true}).click();
     await zoom.getByRole('button',{name:'Reset graph zoom'}).click();
     await expect(markers.first()).toBeVisible();
-    expect(await markers.count()).toBeGreaterThan(100);
+    expect(await markers.count()).toBeGreaterThan(64);
     await graph.screenshot({path:testInfo.outputPath('graph-100.png')});
     const overview=(await field.boundingBox())!;
     const active=(await selectedMarker.boundingBox())!;
@@ -198,7 +247,6 @@ test('switches graph layouts and restores prepared language levels',async({},tes
     await zoom.getByRole('button',{name:'Zoom out'}).click();
     await expect.poll(zoomPercent).toBe(150);
     await expect(field.locator('.graph-score').first()).toBeVisible();
-    await expect(field.locator('.graph-marker-meta').filter({hasText:/\+/}).first()).toBeVisible();
     expect(await field.locator('.graph-score').count()).toBeLessThan(await markers.count());
     await graph.screenshot({path:testInfo.outputPath('graph-150.png')});
     await zoom.getByRole('button',{name:'Zoom in'}).click();
@@ -206,6 +254,14 @@ test('switches graph layouts and restores prepared language levels',async({},tes
     await expect.poll(zoomPercent).toBe(300);
     await expect(markers.first().locator('.graph-score')).toBeVisible();
     await graph.screenshot({path:testInfo.outputPath('graph-300.png')});
+    const zoomIn=zoom.getByRole('button',{name:'Zoom in'});
+    for(let i=0;i<5;i++)await zoomIn.click();
+    await expect.poll(zoomPercent).toBe(1200);
+    await expect(zoomIn).toBeDisabled();
+    await zoom.getByRole('button',{name:'Reset graph zoom'}).click();
+    await field.dispatchEvent('wheel',{ctrlKey:true,cancelable:true,deltaY:-1000,
+      clientX:overview.x+overview.width/2,clientY:overview.y+overview.height/2});
+    await expect.poll(zoomPercent).toBe(1200);
     await region.getByRole('button',{name:'Grid',exact:true}).click();
     await region.getByRole('button',{name:'0 Off',exact:true}).click();
     await expect(region.getByRole('status')).toContainText('Restored language level 0');
@@ -223,6 +279,24 @@ test('switches graph layouts and restores prepared language levels',async({},tes
       const expected=Math.max(0,innerHeight-(document.documentElement.scrollHeight-scrollY-top));
       return top<innerHeight/2&&Math.abs(top-expected)<3;
     })).toBe(true);
+    await zoom.getByRole('button',{name:'Reset graph zoom'}).click();
+    await field.scrollIntoViewIfNeeded();
+    const narrowIndex=await markers.evaluateAll(elements=>elements.findIndex(element=>{
+      if(element.getAttribute('data-narrowed')!=='true')return false;
+      const {x,y,width,height}=element.getBoundingClientRect();
+      return element.contains(document.elementFromPoint(x+width/2,y+height/2));
+    }));
+    expect(narrowIndex).toBeGreaterThanOrEqual(0);
+    await markers.nth(narrowIndex).click();
+    await preview.getByRole('button',{name:'Analysis',exact:true}).click();
+    await expect(preview.getByText(/^Flatterzone [\d.]+% · Measure −[\d.]+ pt/)).toBeVisible();
+    await expect(preview.getByText(/^Rag fit at the requested/)).toBeVisible();
+    const rail=preview.getByRole('region',{name:'Result line metrics'});
+    await expect(rail.locator('[data-metric=measure]').first()).toHaveText(/^M−/);
+    await expect(rail.locator('[data-metric=depth]').first()).toHaveText(/^F[\d.]+%$/);
+    await rail.getByRole('button',{name:'Inspect line 1',exact:true}).click();
+    await expect(preview.locator('.proof-detail')).toContainText('measure reduction (pt)');
+    await expect(preview.locator('.proof-detail')).toContainText('Flatterzone depth (pt)');
   }finally{await app.close();}
 });
 

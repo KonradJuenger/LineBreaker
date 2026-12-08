@@ -177,6 +177,8 @@ export function LineFacts({row,side}:{row:LineReport;side:string}){
     {title:'Fit',items:[
       ['fill %',fit.fill*100],['widthPt',fit.width],['availablePt',fit.available],['startPt',fit.start],
       ['endPt',fit.end],['unusedPt',fit.unused],['zone shortfallPt',fit.zoneShortfall],
+      ['captured available measurePt',fit.available+fit.measureInset],['measure reductionPt',fit.measureInset],
+      ['Flatterzone %',fit.zonePercent],['Flatterzone depthPt',fit.zoneDepth],
     ]},
     {title:'Contour',items:[
       ['previous changePt',edge.previous],['next changePt',edge.next],['cutPt',edge.cut],
@@ -213,9 +215,12 @@ export function LineFacts({row,side}:{row:LineReport;side:string}){
 }
 
 function ReportMetrics({report}:{report:LayoutReport}){
+  const first=report.lines[0]?.fit;
+  const inset=Math.max(0,...report.lines.map(line=>line.fit.measureInset));
   return <details className="report-metrics">
     <summary>Report metrics</summary>
     <p>{report.lines.length} lines · {report.rivers.length} recorded rivers · {renderValue(report.cost)} finding cost</p>
+    {first&&<p>Flatterzone {renderValue(first.zonePercent)}% · {inset?('Measure reduction up to '+renderValue(inset)+' pt'):'Captured measure'}</p>}
     <table aria-label="Findings by category"><thead><tr><th>Category</th><th>Findings</th><th>Severe</th><th>Cost</th></tr></thead>
       <tbody>{proofCategories.map(category=>{
         const {count,severe,cost}=report.summary[category];

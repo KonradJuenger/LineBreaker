@@ -6,8 +6,10 @@ export const shortEndingRatio = .35;
 export const strandedAtStart = /^[,.;:!?%)\]»”’]/u;
 export const strandedAtEnd = /[([{«„“‘]$/u;
 export const isSingleWord = (text:string) => text.match(/[\p{L}\p{N}]\S*/gu)?.length===1;
-export const letters=(text:string)=>[...text.normalize('NFC').matchAll(/\p{L}/gu)].length;
+export const letters=(text:string)=>text.normalize('NFC').match(/\p{L}/gu)?.length??0;
 export const edge=(line:LineMeasurement)=>line.x+line.width;
+export const lineFrame=(line:LineMeasurement,frames?:DocumentSnapshot['frames'])=>
+  frames?.reduce((owner,frame,index)=>line.y>=frame.top-.01?index:owner,-1)??-1;
 export type TypographyContext = Partial<Pick<DocumentSnapshot,'text'|'paragraphs'|'glyphs'|'frame'|'frames'|'selection'|'languageHints'>>;
 export interface RiverPoint extends WordGap { line: number }
 
@@ -53,6 +55,10 @@ export function paragraphHyphenCounts(lines:LineMeasurement[]){
 export function nearbyHyphenCost(first:LineMeasurement,middle:LineMeasurement,last:LineMeasurement,profile:MetricProfile){
   if(first.paragraph!==last.paragraph||middle.paragraph!==last.paragraph||divisionEnding(first)===null||
     divisionEnding(middle)!==null||divisionEnding(last)===null)return 0;
+  return nearbyHyphenPenalty(first,middle,last,profile);
+}
+
+export function nearbyHyphenPenalty(first:LineMeasurement,middle:LineMeasurement,last:LineMeasurement,profile:MetricProfile){
   const {cut}=edgeRelation(first,middle,last,profile);
   return profile.weights.nearbyHyphen+Math.min(profile.weights.hyphenSetback,3*cut);
 }
@@ -138,13 +144,15 @@ export function measureWordGaps(line:LineMeasurement,text:string,measure:Measure
 }
 
 /** Count a river when a chain of interior spaces reaches three consecutive lines. */
-export function analyzeRivers(lines:LineMeasurement[],selection:{begin:number;end:number},rivers?:RiverPoint[][],profile=METRIC_PROFILE){
+export function analyzeRivers(lines:LineMeasurement[],selection:{begin:number;end:number},rivers?:RiverPoint[][],profile=METRIC_PROFILE,
+  frames?:DocumentSnapshot['frames']){
   type Track=WordGap & {center:number;depth:number;path?:RiverPoint[]};
   let previous:Track[]=[];
-  let paragraph=-1,count=0,cost=0;
+  let paragraph=-1,frame=-1,count=0,cost=0;
   for(const [index,line] of lines.entries()){
     if(line.begin<selection.begin||line.begin>=selection.end){previous=[];continue;}
-    if(line.paragraph!==paragraph){previous=[];paragraph=line.paragraph;}
+    const owner=lineFrame(line,frames);
+    if(line.paragraph!==paragraph||owner!==frame){previous=[];paragraph=line.paragraph;frame=owner;}
     const used=new Set<Track>();
     const tracks:Track[]=[];
     for(const gap of line.wordGaps??[]){

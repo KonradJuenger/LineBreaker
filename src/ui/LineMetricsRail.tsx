@@ -5,6 +5,7 @@ import {previewScale} from './specimen';
 export interface LineRailOptions {
   source:'Original'|'Result';
   visible:boolean;
+  zoneAdjusted:boolean;
   selectedLine?:number;
   inspect:(line:LineMeasurement)=>void;
 }
@@ -42,6 +43,13 @@ export function LineMetricsRail({lines,text,report,rail,baseline=0}:{lines:LineM
         chips.push({kind:'zone',text:'−'+measurement.fit.zoneShortfall.toFixed(1),label:distance+' short of Flatterzone'});
       }
       const description=['Line '+(i+1),count+(count===1?' character':' characters'),...chips.map(chip=>chip.label)];
+      const measureInset=line.measureInset??0;
+      const zone=measurement?.fit.zonePercent;
+      const geometry=rail.source==='Result'?[
+        ...(measureInset?[{kind:'measure',text:'M−'+measureInset.toFixed(1),label:'Measure reduced by '+measureInset.toFixed(2)+' pt'}]:[]),
+        ...(zone!==undefined&&(rail.zoneAdjusted||measureInset)?[{kind:'depth',text:'F'+(+zone.toFixed(1))+'%',label:'Flatterzone '+(+zone.toFixed(1))+'%'}]:[]),
+      ]:[];
+      description.push(...geometry.map(chip=>chip.label));
       const findings=measurement?.findings.length??0;
       if(findings)description.push(findings+' '+(findings===1?'finding':'findings'));
       return <button key={line.begin} type="button" className="line-metric-row"
@@ -50,6 +58,7 @@ export function LineMetricsRail({lines,text,report,rail,baseline=0}:{lines:LineM
         title={description.join(' · ')} onClick={()=>rail.inspect(line)}>
         <span className="line-metric-number">{i+1}</span><span className="line-metric-count">{count} ch</span>
         {chips.map(chip=><span key={chip.kind} className="line-metric-chip" data-metric={chip.kind}>{chip.text}</span>)}
+        {geometry.map(chip=><span key={chip.kind} className="line-metric-chip" data-metric={chip.kind}>{chip.text}</span>)}
       </button>;
     })}
   </section>;

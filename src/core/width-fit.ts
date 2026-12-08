@@ -3,9 +3,18 @@ import {METRIC_PROFILE,type MetricProfile} from './metric-profile';
 
 const axes=['tracking','widthScale'] as const;
 const key=(a:Adjustment)=>[a.tracking,a.widthScale].join('/');
+export function visibleCharacters(text:string){
+  const visible=text.replace(/[\s\u00ad\u2028]/gu,'');
+  return visible.length-(visible.match(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g)?.length??0);
+}
 
 export function adjustmentCost(a:Adjustment,profile:MetricProfile){
   return profile.weights.tracking*(a.tracking/6)**2+profile.weights.glyphWidth*((a.widthScale-1)*100)**2;
+}
+
+export function adjustmentChange(a:Adjustment,b:Adjustment,profile:MetricProfile){
+  return profile.weights.trackingChange*((a.tracking-b.tracking)/6)**2+
+    profile.weights.glyphWidthChange*((a.widthScale-b.widthScale)*100)**2;
 }
 
 export function scalingAllowed({tracking,widthScale}:Adjustment,options:OptimizerOptions){

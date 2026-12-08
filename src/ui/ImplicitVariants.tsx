@@ -1,6 +1,6 @@
 import type {CSSProperties} from 'react';
 import type {Candidate,RefinementStage} from '../shared/types';
-import {IMPLICIT_VARIANTS_PER_GROUP,type implicitGroup} from '../core/implicit-search';
+import {IMPLICIT_VARIANTS_PER_GROUP,ZONE_FREEDOM,type implicitGroup} from '../core/implicit-search';
 
 export type VariantRow=ReturnType<typeof implicitGroup>&{indices:number[]};
 const columns=Array.from({length:IMPLICIT_VARIANTS_PER_GROUP},(_,index)=>index);
@@ -47,7 +47,10 @@ export function ImplicitVariants({rows,candidates,selected,stage,busy,unavailabl
             aria-label={label+(blocked?', unavailable with locked paragraphs':', cost '+variant.score.toFixed(2))} onClick={()=>choose(index)}>
             <span className="variant-score">{blocked?'—':variant.score.toFixed(2)}</span>
           </button>
-          <VariantStageButton label={label} stage={selected===index?stage:undefined} busy={busy} choose={stage=>refine(index,stage)} available={stagesFor(index)}/>
+          {variant.freedomRow&&variant.zoneFreedom?
+            <span className="variant-freedom" title={ZONE_FREEDOM[variant.zoneFreedom]*100+' percentage points of Flatterzone freedom'}
+              aria-label={ZONE_FREEDOM[variant.zoneFreedom]*100+' percentage points of Flatterzone freedom'}>{'+'.repeat(variant.zoneFreedom)}</span>:
+            <VariantStageButton label={label} stage={selected===index?stage:undefined} busy={busy} choose={stage=>refine(index,stage)} available={stagesFor(index)}/>}
         </div></td>;
       })}</tr>
     </tbody>)}

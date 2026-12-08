@@ -1,5 +1,7 @@
 import type {DocumentSnapshot,LineMeasurement,OptimizerOptions} from '../shared/types';
-import {rhythmLineCost,target,type RhythmReading} from './rhythm';
+import {initialRhythmCosts,target,type RhythmReading} from './rhythm';
+import {prepareRag} from './rag-fit';
+import {lineFrame} from './typography';
 import type {Measure} from './search';
 
 export const refinementTrackingLimit=6;
@@ -80,10 +82,23 @@ export function refineTracking(lines:LineMeasurement[],options:OptimizerOptions,
     }
   }
   const patternedFit=(rows:Row[],phase:RhythmReading)=>fitEdges(rows,({line,position})=>line.x+target(options,position,line.available,phase));
+  const cost=(rows:Row[],edges:number[],phase:RhythmReading)=>{
+    const adjusted=rows.map(({line},i)=>({...line,width:edges[i]-line.x}));
+    const targetOptions=phase==='pattern'?options:{...options,rhythm:phase};
+    const advance=prepareRag(targetOptions);
+    let costs=initialRhythmCosts;
+    for(let i=0;i<rows.length;i++){
+      const line=adjusted[i],frame=lineFrame(line,snapshot.frames);
+      const previous=i>0&&lineFrame(adjusted[i-1],snapshot.frames)===frame?adjusted[i-1]:undefined;
+      const before=previous&&i>1&&lineFrame(adjusted[i-2],snapshot.frames)===frame?adjusted[i-2]:undefined;
+      costs=advance(costs,line,rows[i].position,previous,before);
+    }
+    return costs[0]/rows.length;
+  };
   const phases=new Map<number,RhythmReading>();
   for(const [paragraph,rows] of alternatingRows){
     const shortLong=patternedFit(rows,'short-long'),longShort=patternedFit(rows,'long-short');
-    const difference=shortLong.error-longShort.error;
+    const difference=cost(rows,shortLong.edges,'short-long')-cost(rows,longShort.edges,'long-short');
     phases.set(paragraph,(Math.abs(difference)<=epsilon**2?shortLong.tracking<=longShort.tracking:difference<0)?'short-long':'long-short');
   }
 
@@ -96,13 +111,10 @@ export function refineTracking(lines:LineMeasurement[],options:OptimizerOptions,
     if(options.rhythm!=='natural'){
       const phase=phases.get(rows[0].line.paragraph)??'pattern';
       const pattern=patternedFit(rows,phase);
-      const rhythmCost=(edges:number[],reading:RhythmReading)=>{
-        const adjusted=rows.map(({line},i)=>({...line,width:edges[i]-line.x}));
-        return adjusted.reduce((total,row,i)=>total+rhythmLineCost(row,adjusted[i-1],rows[i].position,options,reading),0);
-      };
       best=evenFit&&!options.anchorRhythm&&pattern.error>epsilon**2&&
-        rhythmCost(evenFit.edges,'even')<rhythmCost(pattern.edges,phase)?evenFit:pattern;
+        cost(rows,evenFit.edges,phase)<cost(rows,pattern.edges,phase)?evenFit:pattern;
       evenFallback||=best===evenFit;
+      if(cost(rows,best.edges,phase)>=cost(rows,rows.map(row=>row.edge),phase)-epsilon**2)continue;
     }
     if(!best)continue;
     before+=best.before;after+=best.error;count+=rows.length;

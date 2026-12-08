@@ -10,7 +10,7 @@ import type {LineRailOptions} from './LineMetricsRail';
 import { SearchReadout } from './SearchReadout';
 import {AnalysisNotes,LineFacts,proofCategories,type ProofOptions,type ProofSelection} from './PreviewAnalysis';
 import {analyzeLayout} from '../core/layout-analysis';
-import {IMPLICIT_HYPHEN_BUDGETS,implicitGroup,implicitReferenceOptions,implicitSettings,showsHyphenBudget,type ImplicitHyphenBudget} from '../core/implicit-search';
+import {candidateGroup,IMPLICIT_HYPHEN_BUDGETS,implicitGroup,implicitReferenceOptions,implicitSettings,showsHyphenBudget,ZONE_FREEDOM,type ImplicitHyphenBudget} from '../core/implicit-search';
 import {VariantSettings} from './VariantSettings';
 import {ImplicitVariants,type VariantRow} from './ImplicitVariants';
 import {VariantGraph} from './VariantGraph';
@@ -27,11 +27,14 @@ function App() {
   const [unavailable,setUnavailable]=useState<ReadonlySet<string>>(()=>new Set());
   const [searching,setSearching]=useState(false);
   const [live,setLive]=useState<{candidate?:Candidate;paused:boolean}>({paused:false});
+  const [liveGraph,setLiveGraph]=useState<Candidate[]>([]);
+  const acceptingGraph=useRef(false);
   const [stats,setStats]=useState<SearchTelemetry>();
   const [proofSelection,selectProof]=useState<ProofSelection|null>(null);
   const inspector=useRef<HTMLDetailsElement>(null);
   const previewPanel=useRef<HTMLElement>(null);
   const [previewSide,setPreviewSide]=useState<ProofSelection['side']>('Variant');
+  const [previewZone,setPreviewZone]=useState<number>();
   const [showLineMetrics,setShowLineMetrics]=useState(()=>localStorage.getItem('linebreaker.showLineMetrics')!=='off');
   const [previewMode,setPreviewMode]=useState<'text'|'block'|'analysis'>(()=>{
     const saved=localStorage.getItem('linebreaker.previewMode');
@@ -49,7 +52,8 @@ function App() {
   };
   useEffect(() => { window.flatterwerk.state().then(s => { setSnapshot(current=>current??s.snapshot); setConnected(s.connected); }).catch(e => setStatus(String(e))); const stopProgress=window.flatterwerk.onProgress(p => {setStatus(p.stats??p.stage);if(p.stats)setStats(p.stats);});const stopConnection=window.flatterwerk.onConnection(setConnected);const stopCandidates=window.flatterwerk.onCandidates(([candidate])=>{
     setLive(current=>current.paused?current:{candidate,paused:false});
-  });return()=>{stopProgress();stopConnection();stopCandidates();}; }, []);
+  });const stopGraph=window.flatterwerk.onSearchGraph(points=>{if(acceptingGraph.current)setLiveGraph(points);});
+  return()=>{stopProgress();stopConnection();stopCandidates();stopGraph();}; }, []);
   useEffect(()=>{localStorage.setItem('flatterwerk.options',JSON.stringify(options));},[options]);
   async function action(run: () => Promise<unknown>) { setBusy(true); try { await run(); } catch (e) { setStatus((e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'')); } finally { setBusy(false); } }
   const originalVariant=candidates[selected];
@@ -64,16 +68,20 @@ function App() {
       const group=implicitGroup(options);
       return [group.key,{...group,indices:[]}];
     }));
+    const freedom=candidateGroup({options:DEFAULTS,freedomRow:true});
+    groups.set(freedom.key,{...freedom,indices:[]});
     for(const [index,entry] of candidates.entries()){
       if(entry.partial||entry.graphOnly)continue;
-      const group=implicitGroup(entry.options);
-      groups.get(group.key)?.indices.push(index);
+      const group=candidateGroup(entry);
+      const existing=groups.get(group.key);
+      if(existing)existing.indices.push(index);
+      else groups.set(group.key,{...group,indices:[index]});
     }
     for(const group of groups.values())group.indices.sort((a,b)=>Number(unavailable.has(candidates[a].id))-Number(unavailable.has(candidates[b].id))
       ||candidates[a].score-candidates[b].score||candidates[a].changes-candidates[b].changes);
     return [...groups.values()].sort((a,b)=>a.order-b.order);
   },[candidates,unavailable]);
-  const activeKey=originalVariant&&implicitGroup(originalVariant.options).key;
+  const activeKey=originalVariant&&candidateGroup(originalVariant).key;
   const activeGroup=variantGroups.find(group=>group.key===activeKey);
   const variantNumber=Math.max(0,activeGroup?.indices.indexOf(selected)??selected)+1;
   const visibleGroups=variantGroups.filter(group=>!group.hyphenate||group.hyphenBudget===hyphenBudget);
@@ -84,6 +92,7 @@ function App() {
   }),[candidates,refinements,hyphenBudget,unavailable]);
   const visibleSide=candidate&&previewSide==='Variant'?'Variant':'Original';
   const showingResult=visibleSide==='Variant';
+  const displayedZone=showingResult?(previewZone??candidate?.options.zone??options.zone):options.zone;
   const livePreview=searching&&showingResult&&Boolean(live.candidate);
   const displayMode=livePreview?'analysis':previewMode;
   const proof:ProofOptions={selection:proofSelection,select:showProof};
@@ -96,10 +105,10 @@ function App() {
     const lines=candidate?.lines??snapshot.originalLines;
     if(!lines)return undefined;
     const evaluation=candidate?.options??implicitReferenceOptions(options);
-    if(candidate?.report&&candidate.options.zone===options.zone)return candidate.report;
+    if(candidate?.report&&candidate.options.zone===displayedZone)return candidate.report;
     const profile=refinementProfile(candidate?.refinement?.stage,candidate?.refinement?.discounts);
-    return (!candidate&&originalReport)||analyzeLayout(lines,{...evaluation,zone:options.zone},snapshot.selection,snapshot,profile);
-  },[snapshot,candidate,originalReport,displayMode,showLineMetrics,proofSelection,options]);
+    return (!candidate&&originalReport)||analyzeLayout(lines,{...evaluation,zone:displayedZone},snapshot.selection,snapshot,profile);
+  },[snapshot,candidate,originalReport,displayMode,showLineMetrics,proofSelection,options,displayedZone]);
   const inspectedReport=proofSelection?.side==='Original'?originalReport:resultReport;
   const inspectedLine=inspectedReport?.lines.find(line=>proofSelection?.ranges.some(range=>range.begin<line.end&&range.end>line.begin));
   const analysisMode=displayMode==='analysis';
@@ -117,12 +126,14 @@ function App() {
   const canVerify=Boolean(snapshot&&!snapshot.demo&&candidate&&!candidate.partial&&candidate.status==='estimated'&&!busy&&!searching);
   const canApply=Boolean(snapshot&&!snapshot.demo&&candidate&&!candidate.partial&&candidate.status!=='rejected'&&!busy&&!searching);
   function loadSnapshot(next:DocumentSnapshot|null){
+    setPreviewZone(undefined);
     setSnapshot(next);setCandidates([]);setRefinements({});setSelected(-1);setStage(undefined);
     setLocked(new Set());setUnavailable(new Set());setStats(undefined);selectProof(null);
   }
   function changeZone(value:number){
     if(!Number.isFinite(value))return;
     const zone=Math.max(.01,Math.min(.5,Math.round(value*1000)/1000));
+    setPreviewZone(zone);
     if(zone===options.zone)return;
     setOptions(current=>({...current,zone}));
     selectProof(null);
@@ -132,14 +143,16 @@ function App() {
     else setCandidates(current=>current.map(entry=>entry.id===checked.id?checked:entry));
   }
   function optimizeParagraph(level=options.languageAwareness??0,reuse=false){
+    setPreviewZone(undefined);
     setPreviewSide('Variant');selectProof(null);
     setSearching(true);setLive({paused:false});setStats(undefined);
+    setLiveGraph([]);acceptingGraph.current=true;
     void action(async()=>{
       const requested={...options,languageAwareness:level};
-      const result=await window.flatterwerk.optimize(requested,reuse);
+      const result=await window.flatterwerk.optimize(requested,reuse,hyphenBudget);
       setOptions(requested);
       loadResults(result);
-    }).finally(()=>{setSearching(false);selectProof(null);});
+    }).finally(()=>{acceptingGraph.current=false;setLiveGraph([]);setSearching(false);selectProof(null);});
   }
   function loadResults(result:OptimizationResult,keep?:Candidate){
     const blocked=new Set(result.unavailable);
@@ -182,6 +195,7 @@ function App() {
     selectProof(selection);
   }
   function chooseVariant(index:number,refined?:Candidate){
+    setPreviewZone(undefined);
     setSelected(index);
     setStage(refined?.refinement?.stage);
     setPreviewSide('Variant');
@@ -224,10 +238,13 @@ function App() {
     if(!snapshot)return <div className="empty"><p>Capture text in Affinity or open the example to get started.</p></div>;
     const pdf=showingResult?candidate?.pdf:snapshot.baselinePdf;
     const source:LineRailOptions['source']=showingResult?'Result':'Original';
-    const preview={snapshot,darkPaper,lines:visibleLines,options:{...(visibleCandidate?.options??candidate?.options??options),zone:options.zone},showBlocks:displayMode==='block',
+    const zoneAdjusted=Boolean(visibleCandidate&&(visibleCandidate.zoneFreedom||visibleCandidate.options.zoneSlack||
+      (visibleCandidate.referenceZone!==undefined&&visibleCandidate.options.zone!==visibleCandidate.referenceZone)));
+    const preview={snapshot,darkPaper,lines:visibleLines,options:{...(visibleCandidate?.options??candidate?.options??options),zone:displayedZone},
+      measureInset:visibleCandidate?.measureInset??0,showBlocks:displayMode==='block',
       showAnalysis:analysisMode&&!visibleCandidate?.partial,onZoneChange:busy?undefined:changeZone,
       proof,side:visibleSide,report:visibleReport,locks:lockable?{locked,busy,toggle:toggleParagraph}:undefined,
-      rail:hasLineMetrics?{visible:showLineMetrics,source,
+      rail:hasLineMetrics?{visible:showLineMetrics,source,zoneAdjusted,
         selectedLine:proofSelection?.side===visibleSide?inspectedLine?.line:undefined,
         inspect:(line:LineMeasurement)=>{
           inspectLine(line,visibleSide);
@@ -333,7 +350,8 @@ function App() {
             {originalVariant?.graphOnly&&<p className="graph-only-selection">Current layout selected in Graph.</p>}
             <ImplicitVariants rows={visibleGroups} candidates={candidates} selected={selected} stage={activeStage}
               busy={busy} unavailable={unavailable} choose={chooseVariant} refine={refineVariant} stagesFor={stagesFor}/>
-          </>:<VariantGraph entries={graphEntries} frames={snapshot?.frames} selected={selectedCandidate} busy={busy}
+          </>:<VariantGraph entries={searching?liveGraph.map(candidate=>({base:candidate,candidate,index:-1})):graphEntries}
+            frames={snapshot?.frames} selected={searching?undefined:selectedCandidate} busy={busy} searching={searching}
             choose={chooseGraphVariant}
             inspect={entry=>{
               setPreviewMode('analysis');setPreviewSide('Variant');
@@ -365,12 +383,13 @@ function App() {
             <summary>{originalVariant?.graphOnly?'Graph layout':'Variant '+variantNumber}{activeStage?' '+ '+'.repeat(activeStage):''} details</summary>
             <VariantSettings candidate={candidate} snapshot={snapshot} number={variantNumber} hasLocks={locked.size>0}/>
             {candidate.rivers!==undefined&&<p className="river-count" title="Estimated tracks of word spaces across three or more lines">Space rivers <b>{candidate.rivers}</b></p>}
-            <details><summary>Result line profile</summary><LineProfile lines={candidate.lines} zone={options.zone}/></details>
+            <details><summary>Result line profile</summary><LineProfile lines={candidate.lines} zone={displayedZone}/></details>
           </details>}
           <SearchReadout stats={stats} snapshot={snapshot} candidate={candidate}/>
         </div>}
       </section>
-      <section className="preview-panel" aria-label="Text preview" ref={previewPanel}>
+      <section className="preview-panel" aria-label="Text preview" ref={previewPanel}
+        data-geometry-metrics={showingResult&&hasLineMetrics&&showLineMetrics}>
         <div className="preview-heading">
           <div className="view-controls" role="group" aria-label="View controls">
             <button type="button" className="source-toggle" aria-label="Show result" aria-pressed={showingResult}
@@ -411,6 +430,15 @@ function App() {
               <details ref={inspector} className="proof-dock" open={analysisMode||Boolean(proofSelection)}>
                 <summary>Analysis and line inspector</summary>
                 {analysisMode&&<>
+                  {showingResult&&visibleReport.lines[0]&&<p className="proof-layout-geometry">
+                    Flatterzone {+visibleReport.lines[0].fit.zonePercent.toFixed(1)}% · {candidate?.measureInset?
+                      'Measure −'+(+candidate.measureInset.toFixed(2))+' pt':'Captured measure'}
+                    {candidate?.zoneFreedom&&<> · Freedom {'+'.repeat(candidate.zoneFreedom)} ({ZONE_FREEDOM[candidate.zoneFreedom]*100} pp{candidate.options.zoneSlack?' soft':''})</>}
+                  </p>}
+                  {showingResult&&candidate?.comparison?.rag&&<p className="proof-layout-geometry">
+                    Rag fit at the requested Flatterzone and captured measure · Placement {candidate.comparison.rag.placement.toFixed(2)}
+                    {' · '}Pattern shape {candidate.comparison.rag.shape.toFixed(2)} · Defects {candidate.comparison.rag.defects.toFixed(2)} · Rivers {candidate.comparison.rag.rivers.toFixed(2)}
+                  </p>}
                   {originalReport&&resultReport&&candidate&&<div className="proof-deltas" aria-label="Change in findings">
                     {proofCategories.map(category=>{
                       const change=resultReport.summary[category].count-originalReport.summary[category].count;

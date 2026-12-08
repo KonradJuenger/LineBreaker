@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { AffinityService } from '../src/desktop/affinity-service';
 import { makeMeasure } from '../src/desktop/shaping';
-import { optimize } from '../src/core/search';
+import { optimize,prepareSearch } from '../src/core/search';
 import { withParagraphLocks } from '../src/core/paragraph-locks';
 import { analyzeLayout } from '../src/core/layout-analysis';
 import { DEFAULTS } from '../src/shared/options';
@@ -10,6 +10,33 @@ import { join } from 'node:path';
 
 import { fixtureSource } from './affinity-fixture';
 import { readPdfLines } from '../src/desktop/pdf';
+
+it.skipIf(process.env.FLATTERWERK_LIVE!=='1')('applies a narrower measure through paragraph indents without resizing the frame',async()=>{
+  const service=new AffinityService(process.cwd());let id='';
+  try{
+    await service.connect();id=(await service.client.execute<{id:string}>(fixtureSource,{})).id;
+    const snapshot=await service.capture();
+    const engine=await makeMeasure(snapshot,[{postscript:'Georgia',path:join(process.env.WINDIR??'C:/Windows','Fonts','georgia.ttf'),index:0}]);
+    const inset=5;
+    let candidates:Candidate[];
+    try{
+      candidates=prepareSearch(snapshot,{...DEFAULTS,hyphenate:false,rhythm:'alternating'},engine.measure,
+        new Map(),undefined,undefined,inset)();
+    }finally{engine.dispose();}
+    let verified:Candidate|undefined;
+    for(const candidate of candidates.slice(0,6)){
+      const result=await service.verify(snapshot,candidate);
+      if(result.status==='verified'){verified=result;break;}
+    }
+    expect(verified?.measureInset).toBe(inset);
+    await service.apply(snapshot,verified!);
+    const updated=await service.capture(snapshot.target);
+    expect(updated.frame.width).toBe(snapshot.frame.width);
+    expect(updated.paragraphs[0].right).toBeCloseTo(snapshot.paragraphs[0].right+inset,2);
+    await service.client.execute(fixtureSource,{undo:id});
+    expect((await service.capture(snapshot.target)).fingerprint).toBe(snapshot.fingerprint);
+  }finally{if(id)await service.client.execute(fixtureSource,{close:id});service.close();}
+},90000);
 
 it.skipIf(process.env.FLATTERWERK_LIVE!=='1')('verifies and applies paragraphs with trailing spaces without removing them',async()=>{
   const service=new AffinityService(process.cwd());let id='';

@@ -13,6 +13,7 @@ type Props = {
   darkPaper:boolean;
   lines?:LineMeasurement[];
   options:OptimizerOptions;
+  measureInset?:number;
   showBlocks:boolean;
   showAnalysis:boolean;
   onZoneChange?:(zone:number)=>void;
@@ -40,7 +41,7 @@ function readPreviewLines(paper:HTMLDivElement,lines:LineMeasurement[]){
 }
 
 
-export function EstimatedPreview({snapshot,darkPaper,lines,options,showBlocks,showAnalysis,onZoneChange,report,proof,side,rail,locks}:Props){
+export function EstimatedPreview({snapshot,darkPaper,lines,options,measureInset=0,showBlocks,showAnalysis,onZoneChange,report,proof,side,rail,locks}:Props){
   const {width,height}=snapshot.frame;
   const ref=useRef<HTMLDivElement>(null);
   const [geometry,setGeometry]=useState<LineMeasurement[]>([]);
@@ -71,7 +72,8 @@ export function EstimatedPreview({snapshot,darkPaper,lines,options,showBlocks,sh
     </div>
     {locks&&lines&&<ParagraphLocks snapshot={snapshot} lines={lines} controls={locks}/>}
     <LinkedFrames snapshot={snapshot}/>
-    {snapshot.frames?snapshot.frames.map(frame=><Flatterzone key={frame.nodeId} paper={ref} zone={options.zone} onChange={onZoneChange} bounds={{top:frame.top*previewScale,width:frame.width*previewScale,height:frame.height*previewScale}}/>):<Flatterzone paper={ref} zone={options.zone} onChange={onZoneChange}/>}
+    {snapshot.frames?snapshot.frames.map(frame=><Flatterzone key={frame.nodeId} paper={ref} zone={options.zone} onChange={onZoneChange} bounds={{top:frame.top*previewScale,width:(frame.width-measureInset)*previewScale,height:frame.height*previewScale}}/>):<Flatterzone paper={ref} zone={options.zone} onChange={onZoneChange}
+      bounds={measureInset?{top:0,width:(width-measureInset)*previewScale,height:height*previewScale}:undefined}/>}
     {rail&&lines&&geometry.length===lines.length&&<LineMetricsRail lines={geometry} text={snapshot.text} report={report} rail={rail}/>}
   </div>;
 }

@@ -123,6 +123,7 @@ details[open] > summary { margin-bottom: 8px; }
 .graph-glyph { width: 16px; height: 16px; flex: none; }
 .graph-glyph polygon { fill: color-mix(in srgb,var(--graph-tone) 19%,transparent); stroke: var(--graph-tone); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .graph-glyph path { fill: none; stroke: #5b128d; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.graph-glyph .graph-freedom-symbol { stroke: #17212b; }
 .graph-marker > .graph-glyph { position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%); width: var(--graph-glyph-size); height: var(--graph-glyph-size); }
 .graph-field[data-detailed=true] .graph-marker > .graph-glyph { background: var(--graph-paper); }
 .graph-number { display: inline-block; padding: 1px 4px 1px 2px; background: #d3f6ff; color: #17212b; font-variant-numeric: tabular-nums; }
@@ -150,6 +151,11 @@ details[open] > summary { margin-bottom: 8px; }
 .graph-details { border-top: 1px solid #d5dce1; padding-top: 6px; margin-top: 7px; }
 .graph-details button { background: #fff; color: #1d2730; border: 1px solid #bcc8d0; padding: 3px 6px; }
 .graph-details button:enabled:hover { background: #f0f3f5; }
+.graph-marker[data-narrowed="true"] .graph-glyph { border-bottom: 1px solid currentColor; }
+.graph-inset-key { border-bottom: 1px solid currentColor; }
+.graph-marker[data-zone-freedom="1"] .graph-glyph polygon { stroke-dasharray: 2 1; }
+.graph-marker[data-zone-freedom="2"] .graph-glyph polygon { stroke-dasharray: 1 1; }
+.variant-freedom { display: grid; place-items: center; padding-inline: 3px; font-size: 10px; white-space: nowrap; color: #5b128d; }
 .variant-status {
   font-size: 11px; line-height: 1.4;
   padding: 5px 18px 8px;
@@ -205,6 +211,7 @@ details[open] > summary { margin-bottom: 8px; }
 .specimen-frame { width: max-content; padding-right: var(--line-rail-width); margin-inline: auto; }
 .line-metrics-toggle { padding: 4px 7px; font-size: 11px; }
 .line-metrics-rail { position: absolute; left: calc(100% + 16px); top: 0; bottom: 0; width: var(--line-rail-width); font-family: "Consolas", "Cascadia Mono", monospace; }
+.preview-panel[data-geometry-metrics=true] { --line-rail-width: 224px; }
 
 .line-metric-row {
   position: absolute; left: 3px; display: flex; align-items: center; gap: 3px;
@@ -223,6 +230,8 @@ details[open] > summary { margin-bottom: 8px; }
 .line-metric-chip[data-metric=width] { --metric-tone: #00bb00; }
 .line-metric-chip[data-metric=hyphen] { --metric-tone: #6600ff; }
 .line-metric-chip[data-metric=zone] { --metric-tone: #ff5500; }
+.line-metric-chip[data-metric=measure] { --metric-tone: #008eae; }
+.line-metric-chip[data-metric=depth] { --metric-tone: #00bfa5; }
 
 
 .paragraph-target {

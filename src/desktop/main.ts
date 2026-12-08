@@ -13,10 +13,11 @@ import {makeMeasure} from './shaping';
 import {refineTracking,refinementTrackingLimit} from '../core/tracking-refinement';
 import {divisionEnding,measureWordGaps} from '../core/typography';
 import {reportCandidate} from '../core/candidate-report';
-import {implicitGroup,implicitReferenceOptions,selectImplicitCandidates} from '../core/implicit-search';
+import {implicitGroup,implicitReferenceOptions,selectGraphCandidates,selectImplicitCandidates,selectScenarioCandidates,type ImplicitHyphenBudget} from '../core/implicit-search';
 import {refinementDiscounts,refinementProfile,refinementSearchOptions} from '../core/metric-profile';
 import {withParagraphLocks,type ParagraphLocks} from '../core/paragraph-locks';
-import {layoutKey} from '../core/diversity';
+import {compositionKey,graphKey} from '../core/diversity';
+import {LIVE_UPDATES_PER_SECOND,previewLimiter} from '../core/intermediate';
 let window: BrowserWindow; let snapshot: DocumentSnapshot | null = null;
 let worker: Worker | null = null; let candidates: Candidate[] = []; const bindings: FontBinding[] = [];
 let searchResults:OptimizationResult={candidates:[],refinements:[]};
@@ -60,9 +61,10 @@ function setResults(results:OptimizationResult){
   const unavailable=new Set(results.unavailable);
   candidates=[...results.candidates,...results.refinements].filter(candidate=>!unavailable.has(candidate.id));
 }
-function searchWorker(snapshot:DocumentSnapshot,options:OptimizerOptions){
+function searchWorker(snapshot:DocumentSnapshot,options:OptimizerOptions,liveHyphenBudget:ImplicitHyphenBudget,
+  publishGraph:(candidates:Candidate[])=>void){
   return new Promise<{candidates:Candidate[];stages:[Candidate[],Candidate[]]}>((resolve,reject)=>{
-    const active=new Worker(join(__dirname,'worker.cjs'),{workerData:{snapshot,options,bindings,mode:'implicit',prepareStages:true}});
+    const active=new Worker(join(__dirname,'worker.cjs'),{workerData:{snapshot,options,bindings,mode:'implicit',prepareStages:true,liveHyphenBudget}});
     worker=active;
     let settled=false;
     active.on('message',async result=>{
@@ -73,6 +75,7 @@ function searchWorker(snapshot:DocumentSnapshot,options:OptimizerOptions){
         if(preview)window.webContents.send('candidates',[preview]);
         return;
       }
+      if(result.type==='graph'){if(!cancelled)publishGraph(result.candidates);return;}
       settled=true;worker=null;await active.terminate();
       if(result.error)reject(new Error(result.error));else resolve(result);
     });
@@ -80,14 +83,20 @@ function searchWorker(snapshot:DocumentSnapshot,options:OptimizerOptions){
     active.once('exit',()=>{if(!settled){worker=null;reject(new Error('Search cancelled.'));}});
   });
 }
-async function prepareRefinements(captured:DocumentSnapshot,originals:Candidate[],stages:[Candidate[],Candidate[]]){
+async function prepareRefinements(captured:DocumentSnapshot,originals:Candidate[],stages:[Candidate[],Candidate[]],
+  publishGraph:(candidates:Candidate[])=>void){
   const rows=new Map<string,Candidate[]>();
+  const referenceZone=originals.find(candidate=>!candidate.graphOnly&&!candidate.freedomRow)?.options.zone;
   for(const candidate of originals){
+    if(candidate.measureInset||candidate.zoneFreedom||candidate.options.zone!==referenceZone)continue;
     const key=implicitGroup(candidate.options).key;
     const row=rows.get(key)??[];
     row.push(candidate);rows.set(key,row);
   }
   const refinements:Candidate[]=[];
+  const rescored=new Map<string,Candidate>();
+  const trackingFits=new Map<string,ReturnType<typeof refineTracking>>();
+  const gaps=new Map<string,NonNullable<LineMeasurement['wordGaps']>>();
   let engine:Awaited<ReturnType<typeof makeMeasure>>|undefined;
   try{
     if(originals.length)engine=await makeMeasure(captured,bindings);
@@ -108,12 +117,20 @@ async function prepareRefinements(captured:DocumentSnapshot,originals:Candidate[
             const previous=candidate.lines[i-1];
             return options.maxHyphens!==1||previous?.paragraph!==line.paragraph||divisionEnding(previous)===null;
           });
-          if(withinLimit)pool.push(reportCandidate(captured,{...candidate,options},profile,engine?.measure));
+          if(withinLimit){
+            const key=profile.id+'/'+graphKey(candidate,captured.frames);
+            let evaluation=rescored.get(key);
+            if(!evaluation){
+              evaluation=reportCandidate(captured,{...candidate,options},profile);
+              rescored.set(key,evaluation);
+            }
+            pool.push({...evaluation,id:candidate.id,graphOnly:candidate.graphOnly,options});
+          }
         }
         const gridRanked=selectImplicitCandidates(pool.filter(candidate=>!candidate.graphOnly),gridCount,captured.selection);
-        const gridKeys=new Set(gridRanked.map(candidate=>layoutKey(candidate,captured.selection)));
-        const graphRanked=selectImplicitCandidates(pool.filter(candidate=>!gridKeys.has(layoutKey(candidate,captured.selection))),
-          row.length-gridCount,captured.selection);
+        const gridKeys=new Set(gridRanked.map(candidate=>compositionKey(candidate,captured.frames)));
+        const graphRanked=selectGraphCandidates(pool.filter(candidate=>!gridKeys.has(compositionKey(candidate,captured.frames))),
+          row.length-gridCount,captured.selection,captured.frames);
         for(const [index,original] of row.entries()){
           const layout=original.graphOnly?graphRanked[index-gridCount]:
             gridRanked[index]??gridRanked.at(-1);
@@ -125,9 +142,16 @@ async function prepareRefinements(captured:DocumentSnapshot,originals:Candidate[
           engine??=await makeMeasure(captured,bindings);
           checkCancelled();
           const {measure}=engine;
-          const fit=refineTracking(layout.lines,options,captured,measure);
-          const lines=fit?.lines.map((line,i)=>line===layout.lines[i]?line:{...line,
-            wordGaps:measureWordGaps(line,captured.text,measure),gapSource:'fitted estimate' as const})??layout.lines;
+          const fitKey=JSON.stringify(options.tracking)+'/'+graphKey(layout,captured.frames);
+          if(!trackingFits.has(fitKey))trackingFits.set(fitKey,refineTracking(layout.lines,options,captured,measure));
+          const fit=trackingFits.get(fitKey);
+          const lines=fit?.lines.map((line,i)=>{
+            if(line.tracking===layout.lines[i].tracking)return layout.lines[i];
+            const key=[line.begin,line.end,line.hyphen,line.tracking,line.widthScale].join('/');
+            let wordGaps=gaps.get(key);
+            if(!wordGaps){wordGaps=measureWordGaps(line,captured.text,measure);gaps.set(key,wordGaps);}
+            return {...line,wordGaps,gapSource:'fitted estimate' as const};
+          })??layout.lines;
           const limit=refinementTrackingLimit;
           const adjusted=fit?{...options,perLine:true,
             tracking:options.tracking.enabled?options.tracking:{enabled:true,min:-limit,max:limit}}:options;
@@ -137,6 +161,7 @@ async function prepareRefinements(captured:DocumentSnapshot,originals:Candidate[
             refinement:{originalId:original.id,stage:3,discounts,trackingFit:fit?.refinement}},undefined,measure));
         }
       }
+      publishGraph(refinements.slice(-row.length*3));
     }
   }finally{engine?.dispose();}
   return refinements;
@@ -260,7 +285,7 @@ if(primaryInstance)app.whenReady().then(async () => {
     const {openSync}=await import('fontkit');const parsed = openSync(result.filePaths[0]); const fonts = 'fonts' in parsed ? parsed.fonts : [parsed];
     fonts.forEach((font, index) => { const old = bindings.findIndex(b => b.postscript === font.postscriptName); if (old >= 0) bindings.splice(old, 1); bindings.push({ postscript: font.postscriptName, path: result.filePaths[0], index }); }); await save(); return fonts.map(f => f.postscriptName).join(', ');
   });
-  ipcMain.handle('optimize', async (_event, input, reuse) => exclusive(async ():Promise<OptimizationResult> => {
+  ipcMain.handle('optimize', async (_event, input, reuse, requestedBudget) => exclusive(async ():Promise<OptimizationResult> => {
     if (!snapshot) throw new Error('Capture a frame or open a study first.');
     const captured=snapshot;
     const options=implicitReferenceOptions(validateOptions(input));
@@ -276,25 +301,56 @@ if(primaryInstance)app.whenReady().then(async () => {
       return results;
     }
     progress('Searching line breaks…');
-    const {candidates:estimated,stages}=await searchWorker(captured,options);
-    checkCancelled();
-    const searchId=randomUUID();
-    const originals=estimated.map(candidate=>({...candidate,id:`${searchId}:${candidate.id}`}));
-    if(!originals.length)throw new Error('No layout fits this frame with at least two words on the last line of each multiline paragraph. Try resizing the frame.');
-    progress('Preparing tracking refinements…');
-    const refinements=await prepareRefinements(captured,originals,stages);
-    checkCancelled();
-    const base={candidates:originals,refinements};
-    const results=await composeResults(captured,base,paragraphLocks);
-    checkCancelled();
-    const count=originals.filter(candidate=>!results.unavailable?.includes(candidate.id)).length;
-    if(!count)throw new Error('The new layouts do not fit with the locked paragraphs. Unlock a paragraph and try again.');
-    searchResults=base;
-    if(key!==languageCacheKey){languageResults.clear();languageCacheKey=key;}
-    languageResults.set(level,base);
-    setResults(results);
-    progress(`${count} estimated candidates`,1,1);
-    return results;
+    const budget=requestedBudget===1||requestedBudget===2||requestedBudget===3?requestedBudget:undefined;
+    let graph:Candidate[]=[];
+    let pending:Candidate[]=[];
+    const measured=new Map<string,Candidate>();
+    const maySend=previewLimiter(LIVE_UPDATES_PER_SECOND);
+    function flushGraph(){
+      if(cancelled||!pending.length||!maySend())return;
+      graph=selectScenarioCandidates([...graph,...pending],64,captured.selection,captured.frames);
+      pending=[];
+      window.webContents.send('search-graph',graph.map(candidate=>({...candidate,id:'live-'+graphKey(candidate,captured.frames),
+        report:undefined,pdf:undefined,lines:candidate.lines.map(line=>({...line,wordGaps:undefined}))})));
+    }
+    function publishGraph(batch:Candidate[]){
+      if(!batch.length)return;
+      for(const entry of batch){
+        if(entry.refinement&&entry.options.hyphenate&&entry.options.maxHyphensPerParagraph!==budget)continue;
+        const key=graphKey(entry,captured.frames);
+        const candidate=paragraphLocks.size?(measured.get(key)??withParagraphLocks(captured,entry,paragraphLocks)):entry;
+        if(candidate){
+          if(paragraphLocks.size){
+            if(measured.size>=512)measured.clear();
+            measured.set(key,candidate);
+          }
+          pending.push(candidate);
+        }
+      }
+      flushGraph();
+    }
+    const timer=setInterval(flushGraph,1000/LIVE_UPDATES_PER_SECOND);
+    try {
+      const {candidates:estimated,stages}=await searchWorker(captured,options,budget,publishGraph);
+      checkCancelled();
+      const searchId=randomUUID();
+      const originals=estimated.map(candidate=>({...candidate,id:`${searchId}:${candidate.id}`}));
+      if(!originals.length)throw new Error('No layout fits this frame with at least two words on the last line of each multiline paragraph. Try resizing the frame.');
+      progress('Preparing tracking refinements…');
+      const refinements=await prepareRefinements(captured,originals,stages,publishGraph);
+      checkCancelled();
+      const base={candidates:originals,refinements};
+      const results=await composeResults(captured,base,paragraphLocks);
+      checkCancelled();
+      const count=originals.filter(candidate=>!results.unavailable?.includes(candidate.id)).length;
+      if(!count)throw new Error('The new layouts do not fit with the locked paragraphs. Unlock a paragraph and try again.');
+      searchResults=base;
+      if(key!==languageCacheKey){languageResults.clear();languageCacheKey=key;}
+      languageResults.set(level,base);
+      setResults(results);
+      progress(`${count} estimated candidates`,1,1);
+      return results;
+    } finally {clearInterval(timer);}
   }));
   ipcMain.handle('toggleParagraphLock', (_event, id, paragraph) => exclusive(async () => {
     const candidate=candidates.find(entry=>entry.id===id);

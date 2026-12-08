@@ -1,13 +1,36 @@
 import type {Candidate,DocumentSnapshot} from '../shared/types';
 type Scope={begin:number;end:number};
+export function interventionBand(cost:number){
+  return cost<=1e-8?-2:Math.max(-1,Math.ceil(Math.log2(cost)));
+}
+
+export function graphFrontier<T>(entries:T[],x:(entry:T)=>number,y:(entry:T)=>number){
+  const frontier:T[]=[];
+  let bestY=Infinity, bestX=Infinity;
+  for(const entry of [...entries].sort((a,b)=>x(a)-x(b)||y(a)-y(b))){
+    const height=y(entry),width=x(entry);
+    if(height<bestY){bestY=height;bestX=width;frontier.push(entry);}
+    else if(height===bestY&&width===bestX)frontier.push(entry);
+  }
+  return frontier;
+}
 function lines(candidate:Candidate,scope?:Scope){return candidate.lines.filter(l=>!scope||(l.begin>=scope.begin&&l.begin<scope.end));}
 export function layoutKey(candidate:Candidate,scope?:Scope):string{return lines(candidate,scope).map(l=>`${l.end}:${l.hyphen?1:0}`).join(',');}
 export function compositionKey(candidate:Candidate,frames?:DocumentSnapshot['frames']):string{
   return candidate.lines.map(line=>{
     const frame=frames?.reduce((owner,entry,index)=>line.y>=entry.top-.25?index:owner,0)??0;
     // Ignore shaped vs. verified measurements and numerical noise in fitted adjustments.
-    return [line.begin,line.end,line.next,Number(line.hyphen),frame,Math.round(line.tracking*1e6),Math.round(line.widthScale*1e8)].join(':');
+    return [line.begin,line.end,line.next,Number(line.hyphen),frame,Math.round(line.tracking*1e6),Math.round(line.widthScale*1e8),line.measureInset??0].join(':');
   }).join(',');
+}
+export function scenarioKey(candidate:Candidate){
+  return `${candidate.options.zone}/${candidate.measureInset??0}/${candidate.zoneFreedom??0}/${candidate.options.zoneSlack??0}`;
+}
+export function graphKey(candidate:Candidate,frames?:DocumentSnapshot['frames']){
+  return scenarioKey(candidate)+'/'+compositionKey(candidate,frames);
+}
+export function plotKey(candidate:Candidate,frames?:DocumentSnapshot['frames']){
+  return `${candidate.options.zone}/${compositionKey(candidate,frames)}`;
 }
 export function layoutDistance(a:Candidate,b:Candidate,scope?:Scope):{distance:number;changed:number;boundaries:number}{
   const boundaries=(c:Candidate)=>new Set(lines(c,scope).filter(l=>!l.final).map(l=>`${l.end}:${l.hyphen?1:0}`));

@@ -1,14 +1,14 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState,type CSSProperties,type KeyboardEvent,type PointerEvent} from 'react';
 import type {Candidate,DocumentSnapshot,RefinementStage} from '../shared/types';
-import {implicitGroup,uniqueGraphLayouts} from '../core/implicit-search';
-import {compositionKey} from '../core/diversity';
+import {candidateGroup,implicitGroup,uniqueGraphLayouts,ZONE_FREEDOM} from '../core/implicit-search';
+import {graphFrontier,plotKey} from '../core/diversity';
 import {fitGraphLabels,graphMarkerHeight,spreadGraphPoints} from './graph-placement';
 
 const shapes=['Square','Triangle','Diamond','Octagon'] as const;
 const labels=['Breaks only','Hyphens','Tracking','Glyph width'];
 const outlines=['4,4 20,4 20,20 4,20','12,2 23,21 1,21','12,1 23,12 12,23 1,12','7,2 17,2 22,7 22,17 17,22 7,22 2,17 2,7'];
 const tones=['#008eae','#0064ef','#7820f0','#e00072'];
-const zoomLevels=[1,1.25,1.5,2,3,4];
+const zoomLevels=[1,1.25,1.5,2,3,4,6,8,10,12];
 const focusZoom=4;
 const detailZoom=2.9;
 const labelZoom=1.5;
@@ -18,7 +18,8 @@ type View=typeof fullView;
 type Position={x:number;y:number};
 function clampCenter(position:number,zoom:number){
   // Keep the outside ticks centerable at full zoom without introducing a jump on the first drag.
-  const margin=Math.min(42,50/zoom-(zoom-1)*3.5/(focusZoom-1));
+  const padding=3.5*Math.min(1,(zoom-1)/(focusZoom-1));
+  const margin=Math.min(42,50/zoom-padding);
   return Math.max(margin,Math.min(100-margin,position));
 }
 
@@ -35,17 +36,18 @@ function plotPosition(element:HTMLElement,x:number,y:number):Position{
   return {x:(x-bounds.left)*100/bounds.width,y:(y-bounds.top)*100/bounds.height};
 }
 
-function Glyph({shape,hyphen=false}:{shape:number;hyphen?:boolean}){
+function Glyph({shape,hyphen=false,freedom=false}:{shape:number;hyphen?:boolean;freedom?:boolean}){
   return <svg className="graph-glyph" viewBox="0 0 24 24" aria-hidden="true">
     <polygon points={outlines[shape]} style={{'--graph-tone':tones[shape]} as CSSProperties}/>
-    {hyphen&&<path d="M8 12H16"/>}
+    {hyphen&&<path d={freedom?'M10 7H14':'M8 12H16'}/>}
+    {freedom&&<path className="graph-freedom-symbol" d="M8 11H16M8 14.5H12.5M8 18H16"/>}
   </svg>;
 }
 
 export type GraphEntry={candidate:Candidate;base:Candidate;index:number};
 type Axis='reading'|'changes';
 
-export function VariantGraph({entries,frames,selected,busy,choose,inspect}:{entries:GraphEntry[];frames?:DocumentSnapshot['frames'];selected?:Candidate;busy:boolean;
+export function VariantGraph({entries,frames,selected,busy,searching,choose,inspect}:{entries:GraphEntry[];frames?:DocumentSnapshot['frames'];selected?:Candidate;busy:boolean;searching:boolean;
   choose:(index:number,stage?:RefinementStage)=>void;inspect:(candidate:Candidate)=>void}){
   const [axis,setAxis]=useState<Axis>('reading');
   const [size,setSize]=useState({width:400,height:270,pixelWidth:0,pixelHeight:0});
@@ -61,6 +63,8 @@ export function VariantGraph({entries,frames,selected,busy,choose,inspect}:{entr
   const resultId=entries[0]?.base.id;
   const hasResults=Boolean(resultId);
   const previousResultId=useRef(resultId);
+  const wasSearching=useRef(searching);
+  const liveScale=useRef({x:1,y:1});
   useEffect(()=>{
     const element=canvas.current;
     if(!element)return;
@@ -72,19 +76,27 @@ export function VariantGraph({entries,frames,selected,busy,choose,inspect}:{entr
     observer.observe(element,{box:'device-pixel-content-box'});
     return ()=>observer.disconnect();
   },[]);
-  const layouts=useMemo(()=>uniqueGraphLayouts(entries,frames),[entries,frames]);
-  const activeId=selected&&selected.status!=='rejected'?layouts.get(compositionKey(selected,frames))?.candidate.id:undefined;
+  const layouts=useMemo(()=>uniqueGraphLayouts(entries,frames,plotKey),[entries,frames]);
+  const activeId=selected&&selected.status!=='rejected'?layouts.get(plotKey(selected,frames))?.candidate.id:undefined;
   const ranked=useMemo(()=>[...layouts.values()].map(entry=>{
     const {options}=entry.candidate;
     const stats=entry.candidate.comparison!;
-    const group=implicitGroup(options);
-    const shape=group.wider?3:options.widthScale.enabled?2:options.tracking.enabled?1:0;
+    const group=candidateGroup(entry.candidate);
+    const typography=implicitGroup(options);
+    const shape=typography.wider?3:options.widthScale.enabled?2:options.tracking.enabled?1:0;
     const changes=stats.scaling>.0001?3:stats.tracking>.0001?2:stats.hyphens?1:0;
     return {...entry,stats,group,shape,value:axis==='reading'?stats.reading:changes};
   }),[layouts,axis]);
   const maximum=(n:number)=>Math.max(1,Math.ceil(n*2)/2);
-  const maxY=maximum(Math.max(0,...ranked.map(point=>point.stats.visual)));
-  const maxX=axis==='changes'?3:maximum(Math.max(0,...ranked.map(point=>point.value)));
+  if(searching&&!wasSearching.current)liveScale.current={x:1,y:1};
+  const measuredY=maximum(Math.max(0,...ranked.map(point=>point.stats.visual)));
+  const measuredX=maximum(Math.max(0,...ranked.map(point=>point.stats.reading)));
+  if(searching){
+    liveScale.current.x=Math.max(liveScale.current.x,measuredX);
+    liveScale.current.y=Math.max(liveScale.current.y,measuredY);
+  }
+  const maxY=Math.max(measuredY,liveScale.current.y);
+  const maxX=axis==='changes'?3:Math.max(measuredX,liveScale.current.x);
   const graphX=(x:number)=>9+x/maxX*82;
   const graphY=(y:number)=>9+y/maxY*80;
   const [view,setView]=useState<View>(()=>{
@@ -92,10 +104,11 @@ export function VariantGraph({entries,frames,selected,busy,choose,inspect}:{entr
     return active?{zoom:focusZoom,x:graphX(active.value),y:graphY(active.stats.visual)}:fullView;
   });
   useEffect(()=>{
-    if(previousResultId.current===resultId)return;
+    if(searching&&!wasSearching.current)setView(fullView);
+    else if(!searching&&!wasSearching.current&&previousResultId.current!==resultId)setView(fullView);
+    wasSearching.current=searching;
     previousResultId.current=resultId;
-    setView(fullView);
-  },[resultId]);
+  },[resultId,searching]);
   useEffect(()=>{
     const element=canvas.current;
     if(!element||!hasResults)return;
@@ -115,14 +128,13 @@ export function VariantGraph({entries,frames,selected,busy,choose,inspect}:{entr
   const spread=.16+.84*detail**2;
   const screenX=(x:number)=>50+(graphX(x)-view.x)*zoom;
   const screenY=(y:number)=>50+(graphY(y)-view.y)*zoom;
-  const frontier=useMemo(()=>ranked.map(point=>({...point,
-    frontier:!ranked.some(other=>other.value<=point.value&&other.stats.visual<=point.stats.visual&&
-      (other.value<point.value||other.stats.visual<point.stats.visual))})),[ranked]);
+  const frontier=useMemo(()=>new Set(graphFrontier(ranked,point=>point.value,point=>point.stats.visual)),[ranked]);
   const markerWidth=Math.max(48,...ranked.map(point=>point.stats.visual.toFixed(2).length*6+6));
   // Keep the viewport size stable while pinching. The centered selection can block four slots.
   const minHeight=Math.ceil((ranked.length+3)/Math.max(1,Math.floor(size.width/markerWidth)))*graphMarkerHeight;
   const height=Math.max(size.height,minHeight);
-  const points=frontier.map(point=>({...point,x:screenX(point.value)*size.width/100,y:screenY(point.stats.visual)*height/100}));
+  const points=ranked.map(point=>({...point,frontier:frontier.has(point),
+    x:screenX(point.value)*size.width/100,y:screenY(point.stats.visual)*height/100}));
   const current=points.find(point=>point.candidate.id===activeId);
   const centered=zoom===focusZoom&&current&&Math.abs(current.x-size.width/2)<.01&&Math.abs(current.y-height/2)<.01?current:undefined;
   const positioned=spreadGraphPoints(points.filter(point=>point.x>=0&&point.x<=size.width&&point.y>=0&&point.y<=height),
@@ -225,7 +237,12 @@ export function VariantGraph({entries,frames,selected,busy,choose,inspect}:{entr
   const groupName=(point:typeof points[number])=>point.group.name+(point.group.wider?' (wider limits)':'');
   const stageName=(point:typeof points[number])=>point.candidate.refinement?
     '+'.repeat(point.candidate.refinement.stage)+' refinement':'Base layout';
-  const markerMetrics=(point:typeof points[number])=>`Visual ${point.stats.visual.toFixed(2)} · Reading ${point.stats.reading.toFixed(2)}`;
+  const markerMetrics=(point:typeof points[number])=>`Rag fit ${point.stats.visual.toFixed(2)} · Intervention ${point.stats.reading.toFixed(2)}`;
+  const geometry=(candidate:Candidate)=>{
+    const inset=Math.max(candidate.measureInset??0,...candidate.lines.map(line=>line.measureInset??0));
+    const freedom=candidate.zoneFreedom?` · Freedom ${'+'.repeat(candidate.zoneFreedom)} (${ZONE_FREEDOM[candidate.zoneFreedom]*100} pp${candidate.options.zoneSlack?' soft':''})`:'';
+    return `Flatterzone ${+(candidate.options.zone*100).toFixed(1)}% · ${inset?`Measure −${+inset.toFixed(2)} pt`:'Captured measure'}${freedom}`;
+  };
   const hyphenCount=(point:typeof points[number])=>`${point.stats.hyphens} discretionary ${point.stats.hyphens===1?'hyphen':'hyphens'}`;
   function navigate(event:KeyboardEvent<HTMLDivElement>){
     if(event.key==='Escape'&&popup){
@@ -243,9 +260,9 @@ export function VariantGraph({entries,frames,selected,busy,choose,inspect}:{entr
   }
   return <section className="variant-graph" aria-label="Variant graph">
     <div className="graph-toolbar">
-      <span>Visual cost <span aria-label="lower values at the top">↑</span></span>
+      <span title="Scored against the requested Flatterzone and captured measure">Rag fit <span aria-label="lower costs at the top">↑</span></span>
       <div className="variant-budget-options" role="group" aria-label="Graph horizontal axis">
-        <button type="button" aria-pressed={axis==='reading'} onClick={()=>{setAxis('reading');setView(fullView);}}>Reading cost</button>
+        <button type="button" aria-pressed={axis==='reading'} onClick={()=>{setAxis('reading');setView(fullView);}}>Typographic intervention</button>
         <button type="button" aria-pressed={axis==='changes'} onClick={()=>{setAxis('changes');setView(fullView);}}>Changes used</button>
       </div>
       <div className="variant-budget-options graph-zoom" role="group" aria-label="Graph zoom">
@@ -274,8 +291,11 @@ export function VariantGraph({entries,frames,selected,busy,choose,inspect}:{entr
         <div className="graph-marks">
         {positioned.map(({point,position})=>
           <button key={point.candidate.id} type="button" className="graph-marker" disabled={busy}
+            data-narrowed={Boolean(point.candidate.measureInset)}
+            data-zone-freedom={point.candidate.zoneFreedom??0}
+            data-rag-cost={point.stats.visual} data-intervention={point.value} data-pareto={point.frontier}
             style={{left:position.x,top:position.y,width:buttonWidth,height:buttonHeight}}
-            aria-label={`${groupName(point)}, ${stageName(point)}, ${markerMetrics(point)}, ${hyphenCount(point)}`}
+            aria-label={`${groupName(point)}, ${stageName(point)}, ${markerMetrics(point)}, ${hyphenCount(point)}, ${geometry(point.candidate)}`}
             aria-pressed={point.candidate.id===activeId}
             onPointerEnter={event=>{if(event.pointerType!=='touch'){setHovered(point.candidate.id);setDismissed(undefined);}}}
             onPointerLeave={()=>setHovered(undefined)}
@@ -283,7 +303,7 @@ export function VariantGraph({entries,frames,selected,busy,choose,inspect}:{entr
             onBlur={()=>setFocused(undefined)}
             onClick={()=>{setDismissed(undefined);choose(point.index,point.candidate.refinement?.stage);}}>
             {(detailed||labelsInView?.scores.has(position))&&<span className="graph-score">{point.stats.visual.toFixed(2)}</span>}
-            <Glyph shape={point.shape} hyphen={point.group.hyphenate}/>
+            <Glyph shape={point.shape} hyphen={point.group.hyphenate} freedom={Boolean(point.candidate.zoneFreedom)}/>
             {(detailed||labelsInView?.refinements.has(position))&&<span className="graph-marker-meta" aria-hidden="true">
               {point.candidate.refinement&&<span>{'+'.repeat(point.candidate.refinement.stage)}</span>}
               {point.stats.hyphens>3?point.stats.hyphens+'×':Array.from({length:point.stats.hyphens},(_,i)=><i key={i}/>)}
@@ -297,16 +317,20 @@ export function VariantGraph({entries,frames,selected,busy,choose,inspect}:{entr
           <strong>{groupName(popup.point)}</strong>
           <span>{stageName(popup.point)} · {popup.point.stats.hyphens} {popup.point.stats.hyphens===1?'hyphen':'hyphens'} used</span>
           <span>{markerMetrics(popup.point)}</span>
+          <span>{geometry(popup.point.candidate)}</span>
         </div>}
       </div>
     </div>
-    <p className="graph-axis-caption">{axis==='reading'?<>Reading cost <span aria-hidden="true">→</span></>:'Changes used'}</p>
+    <p className="graph-axis-caption">{axis==='reading'?<>Typographic intervention <span aria-hidden="true">→</span></>:'Changes used'}</p>
     <div className="graph-legend" aria-label="Graph marker legend">
       {shapes.map((_,i)=><span key={i}><Glyph shape={i}/>{['Breaks only','Tracking','Glyph width','Wider limits'][i]}</span>)}
-      <span><Glyph shape={0} hyphen/>Hyphenation allowed</span><span className="graph-frontier-key">Pareto frontier</span>
+      <span><Glyph shape={0} hyphen/>Hyphenation allowed</span><span className="graph-inset-key">Narrower measure</span>
+      <span><Glyph shape={0} freedom/>Flatterzone freedom</span><span className="graph-frontier-key">Pareto frontier</span>
     </div>
     {current&&<div className="graph-details" aria-live="polite">
-      <span>Reading cost {current.stats.reading.toFixed(2)} · {current.stats.hyphens} discretionary hyphens · peak tracking {current.stats.tracking.toFixed(1)} · peak width change {current.stats.scaling.toFixed(2)}%</span>
+      <span>Intervention {current.stats.reading.toFixed(2)} · {current.stats.hyphens} discretionary hyphens · peak tracking {current.stats.tracking.toFixed(1)} · peak width change {current.stats.scaling.toFixed(2)}%</span>
+      <span>{geometry(selected??current.candidate)}</span>
+      {current.stats.rag&&<span>Placement {current.stats.rag.placement.toFixed(2)} · Pattern shape {current.stats.rag.shape.toFixed(2)} · Defects {current.stats.rag.defects.toFixed(2)} · Rivers {current.stats.rag.rivers.toFixed(2)}</span>}
       <button type="button" disabled={busy} onClick={()=>inspect(selected??current.candidate)}>Reading findings</button>
     </div>}
   </section>;

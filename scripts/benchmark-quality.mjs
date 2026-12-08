@@ -12,7 +12,7 @@ const {values}=parseArgs({options:{
   suite:{type:'string',default:'quick'}, case:{type:'string'}, profile:{type:'string'},
   out:{type:'string',default:'.flatterwerk/quality'}, legacy:{type:'string',default:'.flatterwerk/flattersatz-legacy-worker.cjs'},
   serif:{type:'string'}, sans:{type:'string'},
-  text:{type:'string'}, language:{type:'string',default:'en-us'}, width:{type:'string'}, awareness:{type:'string',default:'0'},
+  text:{type:'string'}, language:{type:'string',default:'en-us'}, width:{type:'string'}, awareness:{type:'string',default:'0'}, frontier:{type:'boolean'},
 }});
 if(!['quick','full'].includes(values.suite))throw new Error('Use --suite quick or --suite full.');
 if(!['0','1','2'].includes(values.awareness))throw new Error('Use --awareness 0, 1 or 2.');
@@ -59,6 +59,7 @@ const report=[];
 function runWorker(path,input){
   const started=performance.now();
   let firstMs=null,telemetry;
+  const live=[];
   const running=new Worker(path,{workerData:input});
   return new Promise((resolve,reject)=>{
     running.on('message',message=>{
@@ -67,12 +68,56 @@ function runWorker(path,input){
         if(!message.candidate.partial&&firstMs===null)firstMs=performance.now()-started;
         return;
       }
+      if(message.type==='graph'){
+        if(values.frontier)live.push({ms:performance.now()-started,points:message.candidates
+          .filter(candidate=>candidate.options.zone===input.options.zone&&!candidate.measureInset).map(candidate=>candidate.comparison)});
+        return;
+      }
       if(message.error)reject(new Error(message.error));
-      else resolve({candidate:message.candidates[0],firstMs,elapsedMs:performance.now()-started,telemetry});
+      else resolve({candidate:message.candidates.find(candidate=>!candidate.graphOnly&&!candidate.freedomRow),firstMs,elapsedMs:performance.now()-started,telemetry,
+        ...(values.frontier?{candidates:message.candidates,live}:null)});
       void running.terminate();
     });
     running.on('error',reject);running.on('exit',code=>reject(new Error('Worker exited before completing ('+code+').')));
   });
+}
+function compareFrontiers(snapshot,current,legacy){
+  const zone=current.candidate?.referenceZone??current.candidate?.options.zone;
+  const measured=pool=>pool.filter(candidate=>(candidate.referenceZone??candidate.options.zone)===zone)
+    .map(candidate=>reportCandidate(snapshot,candidate,profile).comparison);
+  const old=legacy?measured(legacy.candidates):[];
+  const end=measured(current.candidates);
+  const cutoff=legacy?.elapsedMs;
+  const equalTime=cutoff===undefined||current.elapsedMs<=cutoff?end:
+    current.live.filter(batch=>batch.ms<=cutoff).flatMap(batch=>batch.points);
+  const best=(points,budget)=>points.reduce((rag,point)=>point.reading<=budget?Math.min(rag,point.visual):rag,Infinity);
+  const families=[
+    ['Requested',candidate=>!candidate.zoneFreedom&&!candidate.measureInset],
+    ['Narrower measure only',candidate=>!candidate.zoneFreedom&&candidate.measureInset],
+    ...[1,2].flatMap(level=>[
+      [`Soft limits ${'+'.repeat(level)}`,candidate=>candidate.zoneFreedom===level&&candidate.options.zoneSlack&&!candidate.measureInset],
+      [`Depth ${'+'.repeat(level)}`,candidate=>candidate.zoneFreedom===level&&!candidate.options.zoneSlack&&!candidate.measureInset],
+      [`Soft limits and measure ${'+'.repeat(level)}`,candidate=>candidate.zoneFreedom===level&&candidate.options.zoneSlack&&candidate.measureInset],
+      [`Depth and measure ${'+'.repeat(level)}`,candidate=>candidate.zoneFreedom===level&&!candidate.options.zoneSlack&&candidate.measureInset],
+    ]),
+  ];
+  return {
+    legacyMs:cutoff??null,firstGraphMs:current.live[0]?.ms??null,
+    budgets:[0,.5,1,2,4,8].map(intervention=>({intervention,
+      legacy:best(old,intervention),equalTime:best(equalTime,intervention),completed:best(end,intervention)})),
+    distinctWraps:new Set(current.candidates.map(candidate=>candidate.lines.map(line=>line.end).join(','))).size,
+    depths:[...new Set(current.candidates.map(candidate=>candidate.options.zone))].sort((a,b)=>a-b),
+    insets:[...new Set(current.candidates.map(candidate=>candidate.measureInset??0))].sort((a,b)=>a-b),
+    freedom:families.map(([label,includes])=>{
+      const points=current.candidates.filter(includes).flatMap(candidate=>candidate.comparison?[candidate.comparison]:[]);
+      const combinations={
+        withHyphenation:points.filter(point=>point.hyphens>0).length,
+        withHyphenationAndTracking:points.filter(point=>point.hyphens>0&&point.tracking>1e-8).length,
+        withHyphenationAndGlyphScaling:points.filter(point=>point.hyphens>0&&point.scaling>1e-8).length,
+      };
+      return {label,candidates:points.length,combinations,budgets:[0,1,4,8].map(intervention=>({intervention,rag:best(points,intervention)}))};
+    }),
+  };
 }
 function snapshotFor(entry,width,font){
   const text=entry.passage.join('\n');
@@ -92,24 +137,27 @@ for(const font of (values.suite==='quick'?fonts.slice(0,1):fonts)){
   const bindings=[{postscript:font.family,path:font.path,index:0}];
   for(const entry of selected)for(const width of widths){
     const snapshot=snapshotFor(entry,width,font);
-    const options={...DEFAULTS,language:entry.language,languageAwareness:Number(values.awareness),maxHyphens:hasLegacy?10:null};
-    const input={snapshot,options,bindings,profile};
+    const options={...DEFAULTS,rhythm:values.frontier?'alternating':DEFAULTS.rhythm,
+      language:entry.language,languageAwareness:Number(values.awareness),maxHyphens:hasLegacy?10:null};
+    const input={snapshot,options,bindings,profile,...(values.frontier?{mode:'implicit',prepareStages:true}:null)};
     const engine=await makeMeasure(snapshot,bindings);
     try{
       const greedy=reportCandidate(snapshot,{lines:greedyLayout(snapshot,engine.measure),options},profile);
       const current=await runWorker(workerFile,input);
       const legacyResult=hasLegacy?await runWorker(legacy,{
-        ...input,options:{...options,fontScale:{enabled:false,min:1,max:1}},
+        ...input,profile:undefined,options:{...options,fontScale:{enabled:false,min:1,max:1}},
       }):null;
       if(legacyResult?.candidate)legacyResult.candidate=reportCandidate(snapshot,legacyResult.candidate,profile);
       const summarize=result=>result?.candidate?{firstMs:result.firstMs,elapsedMs:result.elapsedMs,
         explored:result.telemetry?.comparisons,lines:result.candidate.lines.length,score:result.candidate.score,
         findings:result.candidate.report.summary}:null;
+      const frontier=values.frontier?compareFrontiers(snapshot,current,legacyResult):undefined;
+      if(values.frontier)for(const run of [current,legacyResult])if(run){delete run.live;delete run.candidates;}
       const row={case:entry.id,holdout:entry.holdout??false,words:snapshot.text.split(/\s+/u).length,
-        font:font.family,fontHash,width,options,profile,text:snapshot.text,greedy,current,legacy:legacyResult};
+        font:font.family,fontHash,width,options,profile,text:snapshot.text,greedy,current,legacy:legacyResult,frontier};
       report.push(row);
       console.log(JSON.stringify({case:row.case,holdout:row.holdout,font:row.font,width,
-        greedy:greedy.report.summary,current:summarize(current),legacy:summarize(legacyResult)}));
+        greedy:greedy.report.summary,current:summarize(current),legacy:summarize(legacyResult),frontier}));
     }finally{engine.dispose();}
   }
 }

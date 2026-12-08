@@ -7,6 +7,8 @@ export type RefinementCost = 'hyphenation' | 'tracking' | 'glyph width' | 'line 
 export type Language = 'de' | 'en-us' | 'en-gb';
 export interface Limits { enabled: boolean; min: number; max: number }
 export interface OptimizerOptions {
+  /** Search-only room around the current pattern target, expressed as a fraction of the measure. */
+  zoneSlack?: number;
   languageAwareness?: 0|1|2;
   avoidRivers: boolean; avoidShortEndings: boolean; preferPunctuation: boolean;
   rhythm: Rhythm; zone: number; strength: number; tolerance: number;
@@ -48,6 +50,7 @@ export interface WordGap {left:number;right:number}
 export type GeometrySource = 'native PDF' | 'shaped estimate' | 'fitted estimate';
 export type BreakKind = 'space' | 'pattern' | 'approved' | 'discretionary' | 'native division' | 'literal hyphen' | 'forced' | 'paragraph';
 export interface LineMeasurement extends Adjustment {
+  measureInset?: number;
   wordGaps?: WordGap[];
   geometrySource?: GeometrySource;
   gapSource?: GeometrySource;
@@ -58,8 +61,13 @@ export interface LineMeasurement extends Adjustment {
 }
 export interface ScoreBreakdown {rhythm:number;contour:number;breaks:number;adjustments:number;spacing:number;length:number}
 export interface Candidate {
+  measureInset?: number;
+  referenceZone?: number;
+  zoneFreedom?: 1|2;
+  freedomRow?: boolean;
   graphOnly?: boolean;
-  comparison?: {visual:number; reading:number; hyphens:number; tracking:number; scaling:number};
+  comparison?: {visual:number; reading:number; hyphens:number; tracking:number; scaling:number;
+    rag?:{placement:number;shape:number;defects:number;rivers:number}};
   searchMode?: SearchMode;
   searchPass?: number;
   report?: LayoutReport;
@@ -87,7 +95,7 @@ export interface DesktopAPI {
   connect(): Promise<SessionState>;
   capture(): Promise<DocumentSnapshot>;
   demo(): Promise<DocumentSnapshot>;
-  optimize(options: OptimizerOptions, reuse?:boolean): Promise<OptimizationResult>;
+  optimize(options: OptimizerOptions, reuse?:boolean, liveHyphenBudget?:1|2|3): Promise<OptimizationResult>;
   toggleParagraphLock(candidateId:string, paragraph:number):Promise<OptimizationResult>;
   cancel(): Promise<void>;
   verify(candidateId: string): Promise<Candidate>;
@@ -99,6 +107,7 @@ export interface DesktopAPI {
   readPdf(path: string): Promise<Uint8Array>;
   onProgress(callback: (progress: Progress) => void): () => void;
   onCandidates(callback: (candidates: Candidate[]) => void): () => void;
+  onSearchGraph(callback: (candidates: Candidate[]) => void): () => void;
   onConnection(callback:(connected:boolean)=>void):()=>void;
 }
 declare global { interface Window { flatterwerk: DesktopAPI } }

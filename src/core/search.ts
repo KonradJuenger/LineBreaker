@@ -3,10 +3,12 @@ import { validateOptions } from '../shared/options';
 import { LIVE_UPDATES_PER_SECOND, previewLimiter } from './intermediate';
 import { hyphenationWords } from './language';
 import {breakHints,languageBreakCost} from './break-awareness';
-import {analyzeRivers, bulgeProjection, describeDivision, divisionCost, divisionEnding, edgeRelation, fragmentCost, inwardCut, isSingleWord, letters, nearbyHyphenCost, paragraphCue, strandedAtStart, strandedAtEnd, wordGroupCost, type TypographyContext} from './typography';
+import {analyzeRivers, bulgeProjection, describeDivision, divisionCost, divisionEnding, edgeRelation, fragmentCost, inwardCut, isSingleWord, letters, nearbyHyphenCost, nearbyHyphenPenalty, paragraphCue, strandedAtStart, strandedAtEnd, wordGroupCost, type TypographyContext} from './typography';
 import {METRIC_PROFILE, type MetricProfile} from './metric-profile';
-import {advanceRhythm,bestRhythmCost,initialRhythmCosts,type RhythmCosts} from './rhythm';
-import {adjustments,adjustmentCost,widthFitter} from './width-fit';
+import {initialRhythmCosts,type RhythmCosts} from './rhythm';
+import {prepareRag} from './rag-fit';
+import {adjustments,adjustmentChange,adjustmentCost,visibleCharacters,widthFitter} from './width-fit';
+import {interventionBand} from './diversity';
 export {target} from './rhythm';
 export interface Measure {
   (begin:number,end:number,hyphen:boolean,adjustment:Adjustment):number;
@@ -15,12 +17,17 @@ export interface Measure {
 export interface SearchProgress {line:number;visited:number;total:number;comparisons:number;layouts:number}
 interface SearchObserver {
   beamWidth?: number;
+  graph?: boolean;
+  stratifyHyphens?: boolean;
   progress?: (progress: SearchProgress) => void;
   leaders?: (candidates: Candidate[]) => void;
   sample?: () => boolean;
 }
+const looseHyphenCount=4;
+const hyphenClassCount=looseHyphenCount+1;
 interface ScoringContext {
   previous?:LineMeasurement;beforePrevious?:LineMeasurement;thirdPrevious?:LineMeasurement;fourthPrevious?:LineMeasurement;previousCost?:LineCost;
+  beforePreviousCost?:LineCost;
   count:number;rhythm:RhythmCosts;divisions:number;divisionRun:number;
 }
 const emptyContext:ScoringContext={count:0,rhythm:initialRhythmCosts,divisions:0,divisionRun:0};
@@ -28,26 +35,15 @@ function advanceScore(context:ScoringContext,line:LineMeasurement,rhythm:RhythmC
   return {
     previous:line,beforePrevious:context.previous,count:context.count+1,
     thirdPrevious:context.beforePrevious,fourthPrevious:context.thirdPrevious,
-    rhythm,previousCost:cost,
+    rhythm,previousCost:cost,beforePreviousCost:context.previousCost,
     divisions:context.divisions+Number(line.hyphen),
     divisionRun:cost.ending===null?0:context.divisionRun+1,
   };
 }
-type LineCost={contour:number;breaks:number;adjustments:number;strandedStart:boolean;ending:string|null;shortFragment:boolean;tinyWord:boolean};
-function prepareLineCost(line:LineMeasurement,options:OptimizerOptions,profile:MetricProfile,context?:TypographyContext,nextText=''):LineCost{
+function prepareBreakCost(line:LineMeasurement,options:OptimizerOptions,profile:MetricProfile,context?:TypographyContext,nextText=''){
   const ending=divisionEnding(line);
   const text=line.text??'';
-  const weights=profile.weights;
-  const ratio=line.width/line.available;
-  const overflows=!(line.available>0)||(line.geometrySource!=='native PDF'&&ratio>1.0001);
-  let contour=0,breaks=0,shortFragment=false,tinyWord=false;
-  if(overflows)contour=Infinity;
-  else if(!line.final||options.includeFinal){
-    const shortfall=Math.max(0,1-options.zone-ratio);
-    const beyondShoulder=Math.max(0,shortfall-Math.max(.025,options.tolerance));
-    const setback=Math.max(0,.90-ratio);
-    contour=weights.setback*setback**2+weights.zoneShortfall*shortfall**2+weights.deepShortfall*beyondShoulder**2;
-  }
+  let division=0,shortFragment=false,tinyWord=false;
   if(ending!==null){
     let breakKind=line.breakKind;
     if(line.hyphen&&context?.text!==undefined){
@@ -55,26 +51,49 @@ function prepareLineCost(line:LineMeasurement,options:OptimizerOptions,profile:M
       breakKind=kind;
       const minimum=Math.min(before??Infinity,after??Infinity);
       shortFragment=minimum<profile.preferredFragment;
-      if(shortFragment&&kind!=='approved')breaks+=fragmentCost(minimum,profile);
+      if(shortFragment&&kind!=='approved')division+=fragmentCost(minimum,profile);
     }
-    breaks+=divisionCost(breakKind,profile);
+    division+=divisionCost(breakKind,profile);
   }else if(!line.final){
     const length=letters(text.match(/\S+$/u)?.[0]??'');
     tinyWord=length>0&&length<=2;
   }
-  if(options.avoidShortEndings&&context)breaks+=paragraphCue(line,options,context,profile)?.cost??0;
+  let groupCost=0,strandedEnd=false,unpunctuated=false;
+  let hint:Parameters<typeof languageBreakCost>[1];
   if(options.preferPunctuation&&!line.final){
-    if(strandedAtEnd.test(text))breaks+=weights.punctuation;
-    const group=wordGroupCost(line,context?.text?.slice(line.next,line.next+32)??nextText,profile);
-    if(options.languageAwareness&&context?.text!==undefined){
-      const hint=languageBreakCost(line,breakHints(context,options.language).get(line.end))*options.languageAwareness/2;
-      breaks+=hint<0&&group===0?hint:Math.max(group,hint);
-    }else{
-      if(line.available>=180&&ratio>=.7&&!/[,.;:!?–—][»”’'"\])]*$/u.test(text))breaks+=weights.punctuationPreference;
-      breaks+=group;
-    }
+    strandedEnd=strandedAtEnd.test(text);
+    groupCost=wordGroupCost(line,context?.text?.slice(line.next,line.next+32)??nextText,profile);
+    if(options.languageAwareness&&context?.text!==undefined)hint=breakHints(context,options.language).get(line.end);
+    else unpunctuated=!/[,.;:!?–—][»”’'"\])]*$/u.test(text);
   }
-  return {contour,breaks,adjustments:adjustmentCost(line,profile),strandedStart:options.preferPunctuation&&strandedAtStart.test(text),ending,shortFragment,tinyWord};
+  return {division,groupCost,hint,strandedEnd,unpunctuated,strandedStart:options.preferPunctuation&&strandedAtStart.test(text),
+    ending,shortFragment,tinyWord,singleWordEnding:line.final&&isSingleWord(text)};
+}
+type BreakCost=ReturnType<typeof prepareBreakCost>;
+type LineCost={contour:number;breaks:number;adjustments:number;strandedStart:boolean;ending:string|null;shortFragment:boolean;tinyWord:boolean;singleWordEnding:boolean};
+function prepareLineCost(line:LineMeasurement,options:OptimizerOptions,profile:MetricProfile,context?:TypographyContext,nextText='',
+  textCost=prepareBreakCost(line,options,profile,context,nextText)):LineCost{
+  const weights=profile.weights;
+  const ratio=line.width/line.available;
+  const overflows=!(line.available>0)||(line.geometrySource!=='native PDF'&&ratio>1.0001);
+  let contour=0;
+  if(overflows)contour=Infinity;
+  else if(options.rhythm==='natural'&&!options.anchorRhythm&&(!line.final||options.includeFinal)){
+    const shortfall=Math.max(0,1-options.zone-(options.zoneSlack??0)-ratio);
+    const beyondShoulder=Math.max(0,shortfall-Math.max(.025,options.tolerance));
+    const setback=Math.max(0,.90-ratio);
+    contour=weights.setback*setback**2+weights.zoneShortfall*shortfall**2+weights.deepShortfall*beyondShoulder**2;
+  }
+  const {division,groupCost,hint,strandedEnd,unpunctuated,strandedStart,ending,shortFragment,tinyWord,singleWordEnding}=textCost;
+  let breaks=division;
+  if(options.avoidShortEndings&&context)breaks+=paragraphCue(line,options,context,profile)?.cost??0;
+  if(strandedEnd)breaks+=weights.punctuation;
+  if(unpunctuated&&line.available>=180&&ratio>=.7)breaks+=weights.punctuationPreference;
+  if(hint){
+    const languageCost=languageBreakCost(line,hint)*(options.languageAwareness??0)/2;
+    breaks+=languageCost<0&&groupCost===0?languageCost:Math.max(groupCost,languageCost);
+  }else breaks+=groupCost;
+  return {contour,breaks,adjustments:adjustmentCost(line,profile),strandedStart,ending,shortFragment,tinyWord,singleWordEnding};
 }
 export function scoreLine(line: LineMeasurement, previous: LineMeasurement[], o: OptimizerOptions,prepared?:ScoringContext,known?:LineCost,nextRhythm?:RhythmCosts,profile=METRIC_PROFILE,breakdown?:ScoreBreakdown): number {
   const cost=known??prepareLineCost(line,o,profile);
@@ -92,35 +111,37 @@ export function scoreLine(line: LineMeasurement, previous: LineMeasurement[], o:
     breaks+=weights.hyphenRun*streak**2;
     if(ending&&lastCost?.ending===ending)breaks+=weights.repeated;
     const first=prepared?prepared.beforePrevious:previous.at(-2);
-    if(streak===0&&first)breaks+=nearbyHyphenCost(first,lastLine!,line,profile);
+    if(streak===0&&first){
+      if(!prepared)breaks+=nearbyHyphenCost(first,lastLine!,line,profile);
+      else if(prepared.beforePreviousCost?.ending!=null)breaks+=nearbyHyphenPenalty(first,lastLine!,line,profile);
+    }
   }
-  const text=line.text??'';
-  if(line.final&&followsLine&&isSingleWord(text))return Infinity;
+  if(followsLine&&cost.singleWordEnding)return Infinity;
   if(followsLine&&strandedStart)breaks+=weights.punctuation;
   if(!line.final||o.includeFinal){
     const local=prepared?undefined:previous.filter(l=>l.paragraph===line.paragraph);
     const last=prepared?.previous??local?.at(-1);
     const penultimate=prepared?.beforePrevious??local?.at(-2);
     const relation=penultimate&&last&&(o.includeFinal||!penultimate.final&&!last.final)?edgeRelation(penultimate,last,line,profile):undefined;
-    if(penultimate&&last)contour+=weights.cut*inwardCut(penultimate,last,line,o)**2;
+    if(o.rhythm==='natural'&&!o.anchorRhythm&&penultimate&&last)contour+=weights.cut*inwardCut(penultimate,last,line,o)**2;
     if(relation&&relation.projection>=profile.exposedEdge){
       if(lastCost?.shortFragment)breaks+=weights.tip;
       if(lastCost?.tinyWord)breaks+=weights.tip*(1+relation.projection);
     }
-    if(o.rhythm!=='natural'||o.anchorRhythm){
-      const before=prepared?.rhythm??local!.reduce((costs,row,i)=>advanceRhythm(costs,row,local![i-1],i,o,profile),initialRhythmCosts);
-      const after=nextRhythm??advanceRhythm(before,line,last,prepared?.count??local!.length,o,profile);
-      rhythmCost=bestRhythmCost(after,o)-bestRhythmCost(before,o);
-    }else if(relation&&penultimate&&last){
+    const advance=nextRhythm&&prepared?undefined:prepareRag(o);
+    const before=prepared?.rhythm??local!.reduce((costs,row,i)=>advance!(costs,row,i,local![i-1],local![i-2]),initialRhythmCosts);
+    const after=nextRhythm??advance!(before,line,prepared?.count??local!.length,last,penultimate);
+    rhythmCost=o.strength*(Math.min(after[0],after[1])-Math.min(before[0],before[1]))/(o.anchorRhythm ? 0.1 : 40);
+    if(o.rhythm==='natural'&&relation&&penultimate&&last){
       if(relation.step)contour+=weights.stair;
-      if(relation.flat&&[penultimate,last,line].every(row=>row.width/row.available>profile.flatFill))contour+=weights.flat;
+      if(relation.flat&&penultimate.width/penultimate.available>profile.flatFill&&last.width/last.available>profile.flatFill&&
+        line.width/line.available>profile.flatFill)contour+=weights.flat;
       const variation=Math.max(Math.abs(relation.first),Math.abs(relation.second));
       if(relation.turn&&variation>=.01&&variation<Math.min(.06,o.zone*.4))contour+=weights.shallowTurn;
       const a=prepared?.fourthPrevious??local?.at(-4),b=prepared?.thirdPrevious??local?.at(-3);
       if(a&&b&&(o.includeFinal||!a.final&&!b.final)&&bulgeProjection(a,b,penultimate,last,line,profile))contour+=weights.bulge;
     }
-    if(last)adjustments+=weights.trackingChange*((line.tracking-last.tracking)/6)**2+
-      weights.glyphWidthChange*((line.widthScale-last.widthScale)*100)**2;
+    if(last)adjustments+=adjustmentChange(line,last,profile);
   }
   if(breakdown){
     breakdown.contour+=contour;
@@ -131,13 +152,14 @@ export function scoreLine(line: LineMeasurement, previous: LineMeasurement[], o:
   }
   return contour+rhythmCost+adjustments+breaks+length;
 }
-export function scoreLayout(lines:LineMeasurement[],options:OptimizerOptions,selection:DocumentSnapshot['selection'],source?:TypographyContext,profile=METRIC_PROFILE,breakdown?:ScoreBreakdown):number {
-  let score=options.avoidRivers?analyzeRivers(lines,selection,undefined,profile).cost:0;
+export function scoreLayout(lines:LineMeasurement[],options:OptimizerOptions,selection:DocumentSnapshot['selection'],source?:TypographyContext,profile=METRIC_PROFILE,breakdown?:ScoreBreakdown,riverCost?:number):number {
+  let score=options.avoidRivers?(riverCost??analyzeRivers(lines,selection,undefined,profile,source?.frames).cost):0;
   if(breakdown)breakdown.spacing+=score;
   let context=emptyContext,paragraph=-1;
+  const advance=prepareRag(options);
   for(const [index,line] of lines.entries()){
     if(line.paragraph!==paragraph){context=emptyContext;paragraph=line.paragraph;}
-    const rhythm=advanceRhythm(context.rhythm,line,context.previous,context.count,options,profile);
+    const rhythm=advance(context.rhythm,line,context.count,context.previous,context.beforePrevious);
     const next=lines[index+1];
     const cost=prepareLineCost(line,options,profile,source,next?.paragraph===line.paragraph?next.text:undefined);
     if(line.begin>=selection.begin&&line.begin<selection.end)score+=scoreLine(line,emptyLines,options,context,cost,rhythm,profile,breakdown);
@@ -147,18 +169,25 @@ export function scoreLayout(lines:LineMeasurement[],options:OptimizerOptions,sel
 }
 const emptyLines:LineMeasurement[]=[];
 type Divisions=ReadonlyMap<number,boolean|'approved'|'pattern'>;
+type GeometryMove={line:LineMeasurement;style:number;blankHeight:number;intervention:number;characters:number};
+type GeometryMoves={moves:GeometryMove[];locked:boolean};
+export type SearchGeometry=Map<string,GeometryMoves>;
+type Wrap={completeKey?:string};
 export function optimize(snapshot: DocumentSnapshot, options: OptimizerOptions, measure: Measure, divisions: Divisions = new Map(), avoidBreaks?:ReadonlySet<number>,onCandidate?:(candidate:Candidate)=>void,observer?:SearchObserver): Candidate[] {
   return prepareSearch(snapshot,options,measure,divisions)(avoidBreaks,onCandidate,observer);
 }
 
 /** Reuse measured line options when a later pass favors different break positions. */
-export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions,measure:Measure,divisions:Divisions=new Map(),profile=METRIC_PROFILE) {
+export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions,measure:Measure,divisions:Divisions=new Map(),
+  profile=METRIC_PROFILE,geometry:SearchGeometry=new Map(),measureInset=0) {
   const o = validateOptions(options);
+  const advance=prepareRag(o);
   const typography = adjustments(o);
   const fit=o.fitTypography&&o.perLine&&typography.length>1?widthFitter(o,typography,profile):undefined;
-  type Move = {line:LineMeasurement; style:number; cost:LineCost; blankHeight:number};
+  type Move = GeometryMove & {cost:LineCost};
   type MoveSet = {moves:Move[];byStyle:Move[][];paragraph:number;locked:boolean};
-  type State = {parent?:State; count:number; lineY:number; score:number; y:number; style:number; key:string; context:ScoringContext};
+  type State = {parent?:State; count:number; lineY:number; score:number; intervention:number; characters:number; y:number;
+    style:number; wrap?:Wrap; context:ScoringContext; hyphenCount:number; hyphenPeak:number; group?:string|number; band?:number};
   // Empty paragraphs occupy vertical space but have no visible PDF line.
   const blanks=new Map<number,{next:number;height:number}>();
   for(let i=snapshot.paragraphs.length-1;i>=0;i--){
@@ -171,10 +200,11 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
   }
   const initialBlank=blanks.get(0);
   const start=initialBlank?.next??0;
-  const initial:State={count:0,lineY:0,score:0,y:initialBlank?.height??0,style:-1,key:'',context:emptyContext};
-  function makeMove(line:LineMeasurement,style:number):Move{
+  const styleSlots=typography.length+6;
+  function makeMove(line:LineMeasurement,style:number,characters=visibleCharacters(snapshot.text.slice(line.begin,line.end))):GeometryMove{
     const blank=blanks.get(line.next);
-    return {line:blank?{...line,next:blank.next}:line,style,cost:prepareLineCost(line,o,profile,snapshot),blankHeight:blank?.height??0};
+    return {line:blank?{...line,next:blank.next}:line,style,blankHeight:blank?.height??0,characters,
+      intervention:Number(line.hyphen)+characters*adjustmentCost(line,METRIC_PROFILE)/20};
   }
   const expectedLines=o.preserveLineCount?snapshot.originalLines?.length:undefined;
   const active=(line:LineMeasurement)=>line.begin>=snapshot.selection.begin&&line.begin<snapshot.selection.end;
@@ -231,14 +261,30 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
   const containers=linked??[{top:0,height:snapshot.frame.height,width:snapshot.frame.width,begin:0,nodeId:''}];
   const allFrames=containers.map((_,index)=>index);
   function getMoves(begin:number,onMeasure:()=>void,frameWidth=snapshot.frame.width):MoveSet{
-    const cacheKey=begin+'/'+frameWidth;
+    const cacheKey=begin+'/'+frameWidth+'/'+measureInset;
     const cached=measureCache.get(cacheKey);
     if(cached)return cached;
     const paragraph=paragraphs.get(begin)!;
+    const raw=geometry.get(cacheKey)??buildGeometry(begin,onMeasure,frameWidth);
+    geometry.set(cacheKey,raw);
+    const group:MoveSet={moves:[],byStyle:[],paragraph,locked:raw.locked};
+    let previousEnd=-1,textCost:BreakCost|undefined;
+    for(const entry of raw.moves){
+      const {line}=entry;
+      // Geometry emits every style of a break together. They share its text costs.
+      if(line.end!==previousEnd){previousEnd=line.end;textCost=prepareBreakCost(line,o,profile,snapshot);}
+      const move={...entry,cost:prepareLineCost(line,o,profile,snapshot,'',textCost)};
+      group.moves.push(move);
+      if(!o.perLine)(group.byStyle[move.style]??=[]).push(move);
+    }
+    measureCache.set(cacheKey,group);
+    return group;
+  }
+  function buildGeometry(begin:number,onMeasure:()=>void,frameWidth:number):GeometryMoves{
+    const paragraph=paragraphs.get(begin)!;
     const p=snapshot.paragraphs[paragraph];
     const locked=begin<snapshot.selection.begin||begin>=snapshot.selection.end;
-    const group:MoveSet={moves:[],byStyle:[],paragraph,locked};
-    measureCache.set(cacheKey,group);
+    const group:GeometryMoves={moves:[],locked};
     if(!p)return group;
     if(locked){
       const line=original.get(begin);
@@ -247,7 +293,8 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
     }
     const first=begin===p.begin;
     const x=p.left+(first?p.first:0);
-    const available=frameWidth-x-p.right;
+    const inset=locked?0:measureInset;
+    const available=frameWidth-x-p.right-inset;
     if(available<=0)return group;
     const forced=snapshot.text.slice(begin,p.end).search(/[\n\u2028]/);
     const boundary=forced<0?p.end:begin+forced;
@@ -271,46 +318,96 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
           widths.push(...(measure.widths?.(begin,end,hyphen,extra)??extra.map(adjustment=>measure(begin,end,hyphen,adjustment))));
         }
       }
-      let size:number|undefined,text:string|undefined;
+      let size:number|undefined,text:string|undefined,characters=0;
       for(const [style,adjustment] of styles.entries()){
         onMeasure();
         const width=widths?.[style]??measure(begin,end,hyphen,adjustment);
         if(width>available+0.001||width<0||!Number.isFinite(width))continue;
         size??=Math.max(10,...snapshot.glyphs.filter(g=>g.begin<end&&g.end>begin).map(g=>g.size));
-        text??=snapshot.text.slice(begin,end).replaceAll('\u00ad','')+(hyphen?'-':'');
+        if(text===undefined){
+          const source=snapshot.text.slice(begin,end);
+          characters=visibleCharacters(source);
+          text=source.replaceAll('\u00ad','')+(hyphen?'-':'');
+        }
         const height=Math.max(p.leading,size*1.2);
         const line:LineMeasurement={...adjustment,begin,end,next,text,width,available,x,y:0,height,
+          measureInset:inset||undefined,
           final:final&&breakKind!=='forced',hyphen,paragraph,
           breakKind:breakKind==='forced'?breakKind:final?'paragraph':!hyphen&&/[-‐‑]$/u.test(text)?'literal hyphen':breakKind,
           geometrySource:'shaped estimate'};
-        const move=makeMove(line,style);
-        group.moves.push(move);
-        if(!o.perLine)(group.byStyle[style]??=[]).push(move);
+        group.moves.push(makeMove(line,style,characters));
       }
     }
     return group;
   }
 
   // Preserve the best-scoring paths and the shortest-height path for each constrained group.
-  function prune(paths:State[],limit:number):State[]{
-    const groups=new Map<string,{best:State[];lowest:State;seen:Set<string>}>();
-    paths.sort((a,b)=>a.score-b.score);
-    for(const path of paths){
-      const last=path.context.previous;
-      const staysInParagraph=last&&last.next<snapshot.paragraphs[last.paragraph].end;
-      const frameGroup=snapshot.frames?.findIndex(f=>path.y<f.top+f.height)??0;
-      const styleGroup=!o.perLine&&staysInParagraph?path.style:'';
-      const hyphenGroup=staysInParagraph&&o.maxHyphens!==null?path.context.divisionRun:'';
-      const budgetGroup=staysInParagraph&&o.maxHyphensPerParagraph!==undefined?path.context.divisions:'';
-      const groupKey=`${frameGroup}/${expectedLines===undefined?'':path.count}/${styleGroup}/${hyphenGroup}/${budgetGroup}`;
-      const identity=o.perLine&&last?path.key+'/'+path.style:path.key;
-      let group=groups.get(groupKey);
-      if(!group){group={best:[],lowest:path,seen:new Set()};groups.set(groupKey,group);}
-      if(path.y<group.lowest.y)group.lowest=path;
-      if(group.best.length>=limit||group.seen.has(identity))continue;
-      group.seen.add(identity);group.best.push(path);
+  function groupOf(path:State,stratifyHyphens:boolean){
+    const last=path.context.previous;
+    const staysInParagraph=last&&last.next<snapshot.paragraphs[last.paragraph].end;
+    const style=!o.perLine&&staysInParagraph?path.style+1:0;
+    const divisions=staysInParagraph&&o.maxHyphensPerParagraph!==undefined?path.context.divisions:0;
+    // Keep room for the stricter paragraph budgets while also retaining layouts with more than three divisions.
+    const hyphenClass=stratifyHyphens?
+      path.hyphenPeak*hyphenClassCount+(staysInParagraph?path.hyphenCount:0):0;
+    if(!linked&&expectedLines===undefined&&o.maxHyphens===null)return (divisions*hyphenClassCount**2+hyphenClass)*styleSlots+style;
+    const frame=linked?.findIndex(f=>path.y<f.top+f.height)??0;
+    const run=staysInParagraph&&o.maxHyphens!==null?path.context.divisionRun:0;
+    return `${frame}/${expectedLines===undefined?0:path.count}/${style}/${run}/${divisions}/${hyphenClass}`;
+  }
+  const bandOf=(path:State)=>path.band??=interventionBand(path.intervention);
+  const byPathScore=(a:State,b:State)=>a.score-b.score;
+  function prune(paths:State[],limit:number,graph=false,stratifyHyphens=false):State[]{
+    if(paths.length<=1)return paths;
+    if(limit===1){
+      const groups=new Map<string|number,{best:State;lowest:State}>();
+      for(const path of paths){
+        const key=path.group??=groupOf(path,stratifyHyphens);
+        const group=groups.get(key);
+        if(!group){groups.set(key,{best:path,lowest:path});continue;}
+        if(path.score<group.best.score)group.best=path;
+        if(path.y<group.lowest.y||path.y===group.lowest.y&&path.score<group.lowest.score)group.lowest=path;
+      }
+      return [...groups.values()].sort((a,b)=>a.best.score-b.best.score)
+        .flatMap(({best,lowest})=>best===lowest?[best]:[best,lowest]);
     }
-    return [...groups.values()].flatMap(({best,lowest})=>best.includes(lowest)?best:[...best,lowest]);
+    const groups=new Map<string|number,{best:State[];lowest:State;bestIndex:number;bands?:Map<number,State>}>();
+    for(let index=0;index<paths.length;index++){
+      const path=paths[index];
+      const key=path.group??=groupOf(path,stratifyHyphens);
+      let group=groups.get(key);
+      if(!group){groups.set(key,group={best:[],lowest:path,bestIndex:index,bands:graph?new Map():undefined});}
+      if(path.y<group.lowest.y||path.y===group.lowest.y&&path.score<group.lowest.score)group.lowest=path;
+      if(group.bands){
+        const band=bandOf(path),prior=group.bands.get(band);
+        if(!prior||path.score<prior.score)group.bands.set(band,path);
+      }
+      // Keep just the distinct paths that can fill the score slots.
+      const best=group.best;
+      if(best.length===limit&&path.score>=best[limit-1].score)continue;
+      const duplicate=best.findIndex(other=>other.wrap===path.wrap&&(!o.perLine||other.style===path.style));
+      if(duplicate>=0){
+        if(path.score>=best[duplicate].score)continue;
+        best.splice(duplicate,1);
+      }
+      let insert=best.length;
+      while(insert>0&&path.score<best[insert-1].score)insert--;
+      if(insert===0)group.bestIndex=index;
+      best.splice(insert,0,path);
+      if(best.length>limit)best.pop();
+    }
+    return [...groups.values()].sort((a,b)=>byPathScore(a.best[0],b.best[0])||a.bestIndex-b.bestIndex).flatMap(({best,lowest,bands})=>{
+      if(bands&&best.length>1&&bands.size>1){
+        const spread=[...bands.values()].sort((a,b)=>a.intervention-b.intervention);
+        const retained=best.slice(0,Math.ceil(limit/2));
+        for(const path of [...spread,...best]){
+          if(retained.length===limit)break;
+          if(!retained.includes(path))retained.push(path);
+        }
+        best=retained;
+      }
+      return best.includes(lowest)?best:[...best,lowest];
+    });
   }
   function lowerBoundary(begin:number){
     let low=0,high=boundaries.length;
@@ -319,7 +416,10 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
   }
   return function search(avoidBreaks?:ReadonlySet<number>,onCandidate?:(candidate:Candidate)=>void,observer?:SearchObserver,window?:{baseline:LineMeasurement[];first:number;last:number}):Candidate[]{
     if(o.preserveLineCount&&expectedLines===undefined)return [];
+    const stratifyHyphens=Boolean(observer?.stratifyHyphens);
     const complete=new Map<string,State>();
+    const initial:State={count:0,lineY:0,score:0,intervention:0,characters:0,y:initialBlank?.height??0,style:-1,wrap:{},
+      context:emptyContext,hyphenCount:0,hyphenPeak:0};
     let comparisons=0,visited=0,depth=0,layouts=0;
     let previewScore=Infinity;
     const maySample=observer?.sample??previewLimiter(LIVE_UPDATES_PER_SECOND);
@@ -342,17 +442,47 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
       for(let node=state;node.parent;node=node.parent)lines[node.count-1]={...node.context.previous!,y:node.lineY};
       // The accumulated score excludes rivers until active lines receive measured gaps.
       const score=avoidBreaks?scoreLayout(lines,o,snapshot.selection,snapshot,profile):state.score;
-      return {id,lines,score,changes:lines.filter(line=>active(line)&&(line.tracking!==0||line.widthScale!==1||line.hyphen)).length,status:'estimated',options:o};
+      return {id,lines,score,changes:lines.filter(line=>active(line)&&(line.tracking!==0||line.widthScale!==1||line.hyphen)).length,
+        status:'estimated',options:o,measureInset:measureInset||undefined};
     }
-    const bestPaths=(limit:number)=>[...complete.values()].sort((a,b)=>a.score-b.score).slice(0,limit);
+    const bestPaths=(limit:number)=>{
+      const sorted=[...complete.values()].sort((a,b)=>a.score-b.score);
+      const hyphenLeaders=new Map<number,State>();
+      if(stratifyHyphens)for(const path of sorted){
+        const peak=path.hyphenPeak;
+        if(!hyphenLeaders.has(peak))hyphenLeaders.set(peak,path);
+      }
+      const leaders=[...hyphenLeaders.values()];
+      if(!observer?.graph||limit<6)return [...new Set([...leaders,...sorted])].slice(0,limit);
+      const bands=new Map<number,State[]>();
+      for(const path of sorted){
+        const band=bandOf(path)*hyphenClassCount+path.hyphenPeak,entries=bands.get(band)??[];
+        if(entries.length<(stratifyHyphens?2:4)){entries.push(path);bands.set(band,entries);}
+      }
+      return [...new Set([...leaders,...sorted.slice(0,Math.ceil(limit/2)),...[...bands.values()].flat(),...sorted])].slice(0,limit);
+    };
+    function completeKey(state:State){
+      let key=state.wrap?.completeKey;
+      if(key===undefined){
+        const ends=[];
+        for(let node=state;node.parent;node=node.parent){
+          const line=node.context.previous!;
+          ends.push(line.end*2+Number(line.hyphen));
+        }
+        key=ends.join(',');
+        if(state.wrap)state.wrap.completeKey=key;
+      }
+      return observer?.graph?key+'/'+bandOf(state):key;
+    }
     function record(state:State){
       layouts++;
-      const prior=complete.get(state.key);
-      if(!prior||state.score<prior.score){complete.set(state.key,state);leadersChanged=true;}
+      const key=completeKey(state);
+      const prior=complete.get(key);
+      if(!prior||state.score<prior.score){complete.set(key,state);leadersChanged=true;}
       if(complete.size>200){
         const keep=bestPaths(100);
         complete.clear();
-        for(const path of keep)complete.set(path.key,path);
+        for(const path of keep)complete.set(completeKey(path),path);
       }
     }
 
@@ -361,21 +491,28 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
     const comparisonBudget=window?150_000:3_000_000;
     const onMeasure=()=>{if((++comparisons&127)===0)progress();};
     function pass(limit:number){
-      const pending=new Map<number,State[]>([[start,[initial]]]);
+      const pending:Array<State[]|undefined>=[];
+      pending[start]=[initial];
       for(const begin of positions){
         if(complete.size&&comparisons>=comparisonBudget)return;
-        const paths=pending.get(begin);
+        const paths=pending[begin];
         if(!paths)continue;
-        pending.delete(begin);
+        pending[begin]=undefined;
         const pinned=fixed?.get(begin);
         const paragraph=paragraphs.get(begin)!;
         const p=snapshot.paragraphs[paragraph];
         if(!p)continue;
-        const survivors=prune(paths,limit);
+        const survivors=prune(paths,limit,observer?.graph,stratifyHyphens);
         const availableFrames=linked?.length&&!o.allowFrameReflow?[containers.reduce((owner,f,i)=>f.begin<=begin?i:owner,0)]:allFrames;
         const measured=new Map<number,MoveSet>();
+        const extensions=new Map<Wrap,Map<number,Wrap>>();
         if(window&&!pinned&&(begin<reflowStart!||begin>=reflowEnd!))continue;
+        const pruneThreshold=stratifyHyphens?limit*100:limit*12;
+        const pruneInterval=stratifyHyphens?128:Math.max(32,limit*4);
         for(const state of survivors){
+          // Typography variants with the same wraps share a prefix for beam deduplication.
+          let children=limit>1?extensions.get(state.wrap!):undefined;
+          if(limit>1&&!children){children=new Map();extensions.set(state.wrap!,children);}
           const scoring=state.context.previous?.paragraph===paragraph?state.context:emptyContext;
           const sameParagraph=scoring.count>0;
           const count=state.count+1;
@@ -387,7 +524,7 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
             if(!group){group=getMoves(begin,onMeasure,container.width);measured.set(frameIndex,group);}
             const {moves,locked,byStyle}=group;
             const eligible=!locked&&!o.perLine&&sameParagraph?(byStyle[state.style]??[]):moves;
-            for(const {line,style,cost:lineCost,blankHeight} of eligible){
+            for(const {line,style,cost:lineCost,blankHeight,intervention,characters} of eligible){
               if(complete.size&&comparisons>=comparisonBudget)return;
               comparisons++;
               if((comparisons&127)===0)progress();
@@ -407,16 +544,33 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
               if(y+line.height>snapshot.frame.height+0.001)continue;
               const nextY=y+line.height+(line.next>=p.end?p.after:0)+blankHeight;
               if(blankHeight&&nextY>snapshot.frame.height+0.001)continue;
-              const rhythm=advanceRhythm(scoring.rhythm,line,scoring.previous,scoring.count,o,profile);
+              const priorInFrame=!linked||state.lineY>=container.top-.001;
+              const rhythm=advance(scoring.rhythm,line,scoring.count,priorInFrame?scoring.previous:undefined,
+                priorInFrame&&state.parent&&(!linked||state.parent.lineY>=container.top-.001)?scoring.beforePrevious:undefined);
               const cost=locked?0:scoreLine(line,emptyLines,o,scoring,lineCost,rhythm,profile)+(avoidBreaks?.has(line.end)&&!line.final ? .8 : 0);
-              const next={parent:state,count,lineY:y,score:state.score+cost,y:nextY,style,key:`${state.key},${line.end}:${line.hyphen?1:0}`,context:advanceScore(scoring,line,rhythm,lineCost)};
+              const variation=!locked&&observer?.graph&&priorInFrame&&scoring.previous&&state.characters&&
+                (line.tracking!==scoring.previous.tracking||line.widthScale!==scoring.previous.widthScale)?
+                Math.min(state.characters,characters)*adjustmentChange(line,scoring.previous,METRIC_PROFILE)/20:0;
+              let wrap:Wrap|undefined;
+              if(children){
+                const end=line.end*2+Number(line.hyphen);
+                wrap=children.get(end);
+                if(!wrap){wrap={};children.set(end,wrap);}
+              }
+              const hyphenCount=stratifyHyphens?
+                Math.min(looseHyphenCount,(sameParagraph?state.hyphenCount:0)+Number(!locked&&line.hyphen)):0;
+              const next:State={parent:state,count,lineY:y,score:state.score+cost,
+                intervention:state.intervention+(locked?0:intervention)+variation,characters:locked?0:characters,y:nextY,style,
+                wrap,context:advanceScore(scoring,line,rhythm,lineCost),hyphenCount,
+                hyphenPeak:Math.max(state.hyphenPeak,hyphenCount),group:undefined,band:undefined};
               visited=Math.max(visited,line.next);depth=Math.max(depth,count);
               if(line.next>=snapshot.text.length){
                 if(expectedLines===undefined||count===expectedLines)record(next);
               }else{
-                const bucket=pending.get(line.next)??[];
+                const bucket=pending[line.next]??=[];
                 bucket.push(next);
-                pending.set(line.next,bucket.length>=limit*12&&bucket.length%Math.max(32,limit*4)===0?prune(bucket,limit):bucket);
+                if(bucket.length>=pruneThreshold&&bucket.length%pruneInterval===0)
+                  pending[line.next]=prune(bucket,limit,observer?.graph,stratifyHyphens);
               }
             }
           }
@@ -435,7 +589,7 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
     if(!window&&observer?.beamWidth===undefined){progress(true);pass(32);}
     publish();
     progress(true);
-    return bestPaths(100)
-      .map((state,index)=>toCandidate(state,`candidate-${index}`)).sort((a,b)=>a.score-b.score);
+    return bestPaths(observer?.graph?48:100)
+      .map((state,index)=>toCandidate(state,`candidate-${index}`));
   };
 }

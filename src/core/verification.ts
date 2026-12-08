@@ -50,6 +50,7 @@ export function verifyCandidate(candidate: Candidate, actual: LineMeasurement[],
   for (let i=0;i<actual.length;i++) {
     const a=actual[i], planned=candidate.lines[i];
     if (a.begin!==planned.begin||a.end!==planned.end||a.hyphen!==planned.hyphen) return reject(`Affinity wrapped line ${i+1} differently.`);
+    if(planned.measureInset&&a.width>a.available-planned.measureInset+.25)return reject(`Line ${i+1} exceeds the selected measure.`);
     if(snapshot.frames){
       const owner=snapshot.frames.findIndex(frame=>a.y>=frame.top-.25&&a.y+a.height<=frame.top+frame.height+.25);
       if(owner<0)return reject('Candidate overflows a linked frame.');
@@ -60,7 +61,7 @@ export function verifyCandidate(candidate: Candidate, actual: LineMeasurement[],
   return { ...candidate,status:'verified',lines:actual.map((line,i)=>{
     const estimated=candidate.lines[i];
     const scale=estimated.width>0?line.width/estimated.width:1;
-    return {...estimated,width:line.width,x:line.x,y:line.y,height:line.height,available:line.available,
+    return {...estimated,width:line.width,x:line.x,y:line.y,height:line.height,available:line.available-(estimated.measureInset??0),
       geometrySource:'native PDF',gapSource:estimated.wordGaps?'fitted estimate':undefined,
       wordGaps:estimated.wordGaps?.map(gap=>({left:gap.left*scale,right:gap.right*scale}))};
   }) };

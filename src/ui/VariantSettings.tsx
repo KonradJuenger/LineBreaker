@@ -1,6 +1,7 @@
 import {LANGUAGE_LABELS,resolveLanguage} from '../core/language';
 import type {Adjustment,Candidate,DocumentSnapshot,Limits} from '../shared/types';
 import {refinementDivisor} from '../core/metric-profile';
+import {ZONE_FREEDOM} from '../core/implicit-search';
 import {paragraphHyphenCounts} from '../core/typography';
 
 const adjustments:{key:keyof Adjustment;label:string;neutral:number;format:(value:number)=>string}[]=[
@@ -30,7 +31,6 @@ export function VariantSettings({candidate,snapshot,number,hasLocks}:{candidate:
   });
   const hyphenated=lines.filter(line=>line.hyphen).length;
   const hyphensByParagraph=[...paragraphHyphenCounts(lines)];
-  const evenParagraphs=candidate.report?.paragraphs.filter(paragraph=>paragraph.rhythm==='even').length??0;
   const hyphenRule=options.hyphenate
     ?LANGUAGE_LABELS[resolveLanguage(snapshot,options.language)]+', '+options.minPrefix+' letters before / '+options.minSuffix+' after'
       +(options.maxHyphensPerParagraph===undefined?'':', up to '+options.maxHyphensPerParagraph+' per paragraph')
@@ -46,10 +46,13 @@ export function VariantSettings({candidate,snapshot,number,hasLocks}:{candidate:
       {hyphensByParagraph.length>0&&<div><dt>Hyphens by paragraph</dt><dd>
         {hyphensByParagraph.map(([paragraph,count])=>`Paragraph ${paragraph+1} (${count})`).join(' · ')}
       </dd></div>}
+      {candidate.zoneFreedom&&<div><dt>Flatterzone freedom</dt><dd>
+        {'+'.repeat(candidate.zoneFreedom)} · {ZONE_FREEDOM[candidate.zoneFreedom]*100} pp {options.zoneSlack?'soft allowance':'target adjustment'}
+        {' · '}{+(options.zone*100).toFixed(1)}% effective / {+((candidate.referenceZone??options.zone)*100).toFixed(1)}% requested
+      </dd></div>}
       {scoreBreakdown&&<div><dt>{refinement?'Refined cost':'Cost'} {candidate.score.toFixed(2)}</dt><dd>
         {(Object.keys(costLabels) as (keyof typeof costLabels)[]).map(key=>costLabels[key]+' '+scoreBreakdown[key].toFixed(2)).join(' · ')}
       </dd></div>}
-      {evenParagraphs>0&&<div><dt>Rhythm fallback</dt><dd>Even edge in {evenParagraphs} {evenParagraphs===1?'paragraph':'paragraphs'}</dd></div>}
       {refinement&&discounts?.length?<div><dt>Cost discounts</dt><dd>{discounts.join(', ')} · {Math.round(100*(1-1/refinementDivisor(refinement.stage)))}% lower</dd></div>:null}
       {freeHyphens&&<div><dt>Clean hyphen cost</dt><dd>0 · {options.maxHyphens===0?'Hyphenation blocked':'No consecutive hyphenation'}</dd></div>}
       {trackingFit&&<div><dt title="Estimated distance from the chosen line-end targets">Rhythm error</dt><dd>{trackingFit.before.toFixed(2)} → {trackingFit.after.toFixed(2)} pt

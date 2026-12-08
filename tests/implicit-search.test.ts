@@ -1,7 +1,42 @@
 import {expect,it} from 'vitest';
-import {groupImplicitCandidates,IMPLICIT_HYPHEN_BUDGETS,implicitGroup,implicitSettings,selectImplicitCandidates,showsHyphenBudget,uniqueGraphLayouts} from '../src/core/implicit-search';
+import {candidateGroup,geometryVariants,groupImplicitCandidates,IMPLICIT_HYPHEN_BUDGETS,implicitGroup,implicitSettings,selectImplicitCandidates,selectScenarioCandidates,showsHyphenBudget,uniqueGraphLayouts} from '../src/core/implicit-search';
 import {DEFAULTS} from '../src/shared/options';
-import type {Candidate,LineMeasurement,OptimizerOptions} from '../src/shared/types';
+import type {Candidate,DocumentSnapshot,LineMeasurement,OptimizerOptions} from '../src/shared/types';
+
+it('samples intermediate and maximum depth changes and soft limits while bounding the measure',()=>{
+  const snapshot={frame:{width:250},frames:[{width:125},{width:250}],paragraphs:[{begin:0,end:10,left:5,right:10,first:10}],
+    selection:{begin:0,end:10}} as DocumentSnapshot;
+  const variants=geometryVariants(snapshot,.15);
+  expect([...new Set(variants.map(v=>v.zone))]).toEqual([.15,.125,.175,.1,.2]);
+  expect([...new Set(variants.map(v=>v.measureInset))]).toEqual([0,2,4]);
+  expect(variants).toHaveLength(21);
+  for(const inset of [0,2,4]){
+    expect(variants.filter(v=>v.measureInset===inset&&v.zoneSlack).map(v=>[v.zone,v.zoneSlack])).toEqual([[.15,.025],[.15,.05]]);
+  }
+  expect(geometryVariants({...snapshot,selection:{begin:1,end:10}},.15).every(v=>v.measureInset===0)).toBe(true);
+});
+
+it('reserves both Flatterzone levels in a budget-independent row before hyphenation',()=>{
+  const plans=implicitSettings(DEFAULTS);
+  const create=(id:string,level:1|2,visual:number,options=DEFAULTS)=>({
+    id,zoneFreedom:level,referenceZone:.15,options:{...options,zone:level===1?.175:.2},
+    score:visual,changes:0,status:'estimated',lines:[{begin:0,end:10,next:11,y:0,tracking:0,widthScale:1,hyphen:false}],
+    comparison:{visual,reading:0,hyphens:0,tracking:0,scaling:0}
+  } as Candidate);
+  const hybrid=create('hyphenated',1,1);
+  hybrid.lines[0].hyphen=true;
+  hybrid.comparison={visual:1,reading:1,hyphens:1,tracking:0,scaling:0};
+  const narrowed={...create('narrowed',2,1.5),measureInset:2};
+  const duplicate=create('same-wrap-with-soft-limits',1,6);
+  duplicate.options={...duplicate.options,zone:.15,zoneSlack:.025};
+  const grouped=groupImplicitCandidates([create('intermediate',1,5),create('maximum',2,2),hybrid,narrowed,duplicate],{begin:0,end:11},plans,true);
+  const row=grouped.filter(c=>c.freedomRow);
+  expect(row.map(c=>[c.id,c.options.zone,c.zoneFreedom])).toEqual([['maximum',.2,2],['intermediate',.175,1]]);
+  expect(row.every(c=>!c.options.hyphenate&&!c.options.tracking.enabled&&!c.options.widthScale.enabled)).toBe(true);
+  expect(candidateGroup(row[0]).order).toBeGreaterThan(implicitGroup(plans[0]).order);
+  expect(candidateGroup(row[0]).order).toBeLessThan(implicitGroup(plans[1]).order);
+  expect(grouped.find(c=>c.id==='hyphenated')).toMatchObject({graphOnly:true,zoneFreedom:1});
+});
 
 it('keeps intent fixed while exploring individual changes and combinations',()=>{
   const intent:OptimizerOptions={...DEFAULTS,rhythm:'custom',zone:.24,pattern:['short','medium','long'],
@@ -80,6 +115,29 @@ it('plots one representative for equivalent results while retaining changes to t
   const unique=(candidates:Candidate[])=>[...uniqueGraphLayouts(candidates.map(candidate=>({candidate})),frames).values()].map(entry=>entry.candidate.id);
   expect(unique([wide,refined,tracked,moved,verified,strict,rejected])).toEqual(['strict','tracked','moved']);
   expect(unique([wide,{...strict,comparison:{...strict.comparison!,reading:1}}])).toEqual(['wide']);
+});
+
+it('keeps an archived live frontier point at completion without promoting it into the Grid',()=>{
+  const options={...DEFAULTS,hyphenate:false,tracking:{enabled:true,min:-6,max:6}};
+  const original={id:'original',options,score:1,changes:0,status:'estimated',
+    lines:[{begin:0,end:10,next:11,y:0,hyphen:false,tracking:0,widthScale:1}],
+    comparison:{visual:5,reading:0,hyphens:0,tracking:0,scaling:0}} as Candidate;
+  const live={...original,id:'live',score:2,changes:1,lines:[{...original.lines[0],tracking:3}],
+    comparison:{...original.comparison!,visual:2,reading:.5,tracking:3}};
+  const final=groupImplicitCandidates([original],{begin:0,end:10},[options],true,[live]);
+  expect(final.map(candidate=>[candidate.id,Boolean(candidate.graphOnly)])).toEqual([['original',false],['live',true]]);
+});
+
+it('keeps low and intermediate intervention choices from a geometry dominated by the global frontier',()=>{
+  const point=(id:string,zone:number,reading:number,visual:number,end:number)=>({
+    id,score:visual,options:{...DEFAULTS,zone},status:'estimated',
+    lines:[{begin:0,end,next:end+1,tracking:0,widthScale:1,hyphen:false,y:0}],
+    comparison:{visual,reading,hyphens:0,tracking:0,scaling:0},
+  } as Candidate);
+  const requested=Array.from({length:12},(_,i)=>point(`requested-${i}`,.15,i,20-i,i+5));
+  const alternate=[point('zero',.175,0,45,5),point('intermediate',.175,5,39,6),point('maximum',.175,10,35,7)];
+  const selected=selectScenarioCandidates([...requested,...alternate],12,{begin:0,end:30});
+  expect(selected.filter(candidate=>candidate.options.zone===.175).map(candidate=>candidate.id)).toEqual(['zero','intermediate']);
 });
 
 it('keeps scaling at the tracking limit even when sharing layouts between rows',()=>{

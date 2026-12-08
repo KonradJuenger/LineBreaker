@@ -24,6 +24,7 @@ export function validateOptions(value: unknown): OptimizerOptions {
   }
   for (const key of ['includeFinal', 'perLine', 'explicitBreaks', 'preserveLineCount', 'hyphenate'] as const) if (typeof o[key] !== 'boolean') throw new Error(`Invalid ${key}.`);
   if(o.maxHyphensPerParagraph!==undefined&&(!Number.isInteger(o.maxHyphensPerParagraph)||o.maxHyphensPerParagraph<0))throw new Error('Invalid paragraph hyphenation limit.');
+  if(o.zoneSlack!==undefined&&!number(o.zoneSlack,0,.05))throw new Error('Invalid Flatterzone allowance.');
   if (!o.exceptions || typeof o.exceptions !== 'object' || Array.isArray(o.exceptions) || !Array.isArray(o.forbidden) || o.forbidden.some(x => typeof x !== 'string')) throw new Error('Invalid word exceptions.');
   for (const [word, divided] of Object.entries(o.exceptions)) if (typeof divided !== 'string' || divided.replaceAll('|', '') !== word || !divided.includes('|')) throw new Error(`Use | to mark approved divisions in “${word}”.`);
   const {previewUpdatesPerSecond: _legacyRate,fontScale: _legacyFontScale,...saved}=structuredClone(o as OptimizerOptions & {previewUpdatesPerSecond?:unknown;fontScale?:unknown});
