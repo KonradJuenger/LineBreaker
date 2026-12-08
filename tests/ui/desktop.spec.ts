@@ -117,7 +117,13 @@ test('compares implicit variants beside the text and keeps locked paragraphs thr
     const resultRail=preview.getByRole('region',{name:'Result line metrics'});
     await expect(resultRail.locator('[data-metric=depth], [data-metric=measure]')).toHaveCount(0);
     await grid.getByRole('button',{name:/^Flatterzone freedom, variant 1, cost /}).click();
-    await expect(resultRail.locator('[data-metric=depth]').first()).toHaveText(/^F[\d.]+%$/);
+    const depthChip=resultRail.locator('[data-metric=depth]').first();
+    await expect(depthChip).toHaveText(/^F[\d.]+%$/);
+    await grid.getByRole('button',{name:/^Tracking, variant 1, cost /}).click();
+    await expect(depthChip).toHaveText(/^F[\d.]+%$/);
+    const depth=await depthChip.textContent();
+    await grid.getByRole('button',{name:'Refine Tracking, variant 1',exact:true}).click();
+    await expect(depthChip).toHaveText(depth!);
     await choices.first().click();
     const paragraph=(number:number)=>paper.locator('.line[data-paragraph="'+number+'"]').evaluateAll(lines=>
       lines.map(line=>({text:line.textContent,transform:(line as HTMLElement).style.transform,tracking:getComputedStyle(line.firstElementChild!).letterSpacing})));

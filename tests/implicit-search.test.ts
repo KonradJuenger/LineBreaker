@@ -35,7 +35,7 @@ it('reserves both Flatterzone levels in a budget-independent row before hyphenat
   expect(row.every(c=>!c.options.hyphenate&&!c.options.tracking.enabled&&!c.options.widthScale.enabled)).toBe(true);
   expect(candidateGroup(row[0]).order).toBeGreaterThan(implicitGroup(plans[0]).order);
   expect(candidateGroup(row[0]).order).toBeLessThan(implicitGroup(plans[1]).order);
-  expect(grouped.find(c=>c.id==='hyphenated')).toMatchObject({graphOnly:true,zoneFreedom:1});
+  expect(grouped.find(c=>c.id==='hyphenated'&&!c.graphOnly)).toMatchObject({zoneFreedom:1,options:{hyphenate:true,zone:.175}});
 });
 
 it('keeps intent fixed while exploring individual changes and combinations',()=>{
@@ -82,6 +82,30 @@ it('shares feasible layouts between permission rows and excludes tracking when d
   const result=groupImplicitCandidates([a,b],{begin:0,end:10},[options,tracked]);
   expect(result.filter(c=>!c.options.tracking.enabled).map(c=>c.id)).toEqual([a.id]);
   expect(result.filter(c=>c.options.tracking.enabled).map(c=>c.id)).toEqual([b.id,a.id]);
+});
+
+it('allows depth changes and soft limits in typography rows at the captured measure',()=>{
+  const options={...DEFAULTS,hyphenate:false};
+  const tracked={...options,tracking:{enabled:true,min:-6,max:6}};
+  const hyphenated={...options,hyphenate:true,maxHyphensPerParagraph:1};
+  const combined={...tracked,hyphenate:true,maxHyphensPerParagraph:1};
+  const line={begin:0,end:10,paragraph:0,tracking:0,widthScale:1,hyphen:false} as LineMeasurement;
+  const base={id:'base',options,referenceZone:options.zone,score:5,changes:0,lines:[line]} as Candidate;
+  const depth:Candidate={...base,id:'depth',score:2,zoneFreedom:1,options:{...tracked,zone:.175},
+    lines:[{...line,end:9,tracking:2}]};
+  const soft:Candidate={...base,id:'soft',score:1,zoneFreedom:2,options:{...hyphenated,zoneSlack:.05},
+    lines:[{...line,end:8,hyphen:true}]};
+  const narrowed={...depth,id:'narrowed',score:0,measureInset:4};
+  const result=groupImplicitCandidates([base,depth,soft,narrowed],{begin:0,end:10},[options,tracked,hyphenated,combined]);
+  const row=(plan:OptimizerOptions)=>result.filter(entry=>candidateGroup(entry).key===implicitGroup(plan).key);
+  expect(row(options)).toEqual([base]);
+  expect(row(tracked).map(candidate=>candidate.id)).toEqual(['depth','base']);
+  expect(row(hyphenated).map(candidate=>candidate.id)).toEqual(['soft','base']);
+  expect(row(combined)).toMatchObject([
+    {id:'soft',options:{zone:.15,zoneSlack:.05}},
+    {id:'depth',options:{zone:.175},referenceZone:.15},
+    {id:'base',options:{zone:.15}},
+  ]);
 });
 
 it('applies the same selection rules to the fourth slot',()=>{

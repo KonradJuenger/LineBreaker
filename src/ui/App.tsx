@@ -10,7 +10,7 @@ import type {LineRailOptions} from './LineMetricsRail';
 import { SearchReadout } from './SearchReadout';
 import {AnalysisNotes,LineFacts,proofCategories,type ProofOptions,type ProofSelection} from './PreviewAnalysis';
 import {analyzeLayout} from '../core/layout-analysis';
-import {candidateGroup,IMPLICIT_HYPHEN_BUDGETS,implicitGroup,implicitReferenceOptions,implicitSettings,showsHyphenBudget,ZONE_FREEDOM,type ImplicitHyphenBudget} from '../core/implicit-search';
+import {candidateGroup,IMPLICIT_HYPHEN_BUDGETS,implicitGroup,implicitReferenceOptions,implicitSettings,showsHyphenBudget,usesFlatterzoneFreedom,ZONE_FREEDOM,type ImplicitHyphenBudget} from '../core/implicit-search';
 import {VariantSettings} from './VariantSettings';
 import {ImplicitVariants,type VariantRow} from './ImplicitVariants';
 import {VariantGraph} from './VariantGraph';
@@ -238,8 +238,7 @@ function App() {
     if(!snapshot)return <div className="empty"><p>Capture text in Affinity or open the example to get started.</p></div>;
     const pdf=showingResult?candidate?.pdf:snapshot.baselinePdf;
     const source:LineRailOptions['source']=showingResult?'Result':'Original';
-    const zoneAdjusted=Boolean(visibleCandidate&&(visibleCandidate.zoneFreedom||visibleCandidate.options.zoneSlack||
-      (visibleCandidate.referenceZone!==undefined&&visibleCandidate.options.zone!==visibleCandidate.referenceZone)));
+    const zoneAdjusted=visibleCandidate?usesFlatterzoneFreedom(visibleCandidate):false;
     const preview={snapshot,darkPaper,lines:visibleLines,options:{...(visibleCandidate?.options??candidate?.options??options),zone:displayedZone},
       measureInset:visibleCandidate?.measureInset??0,showBlocks:displayMode==='block',
       showAnalysis:analysisMode&&!visibleCandidate?.partial,onZoneChange:busy?undefined:changeZone,

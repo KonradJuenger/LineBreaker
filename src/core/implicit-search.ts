@@ -13,6 +13,11 @@ export const IMPLICIT_HYPHEN_BUDGETS=[1,2,3,undefined] as const;
 export type ImplicitHyphenBudget=typeof IMPLICIT_HYPHEN_BUDGETS[number];
 export const ZONE_FREEDOM={1:.025,2:.05} as const;
 
+export function usesFlatterzoneFreedom(candidate:Pick<Candidate,'options'|'referenceZone'|'zoneFreedom'>,
+  referenceZone=candidate.referenceZone??candidate.options.zone){
+  return Boolean(candidate.zoneFreedom||candidate.options.zoneSlack||candidate.options.zone!==referenceZone);
+}
+
 export function showsHyphenBudget(options:OptimizerOptions,budget:ImplicitHyphenBudget){
   return !options.hyphenate||options.maxHyphensPerParagraph===budget;
 }
@@ -205,16 +210,20 @@ export function groupImplicitCandidates(candidates:Candidate[],scope:Scope,plans
       (enabled?line.tracking>=min-1e-8&&line.tracking<=max+1e-8:Math.abs(line.tracking)<1e-8)&&scalingAllowed(line,options));
   }
   const referenceZone=plans[0]?.zone;
-  const baseUsage=usage.slice(0,candidates.length).filter(({candidate})=>!candidate.measureInset&&!candidate.zoneFreedom&&candidate.options?.zone===referenceZone);
+  const capturedUsage=usage.slice(0,candidates.length).filter(({candidate})=>!candidate.measureInset);
+  const baseUsage=capturedUsage.filter(({candidate})=>!usesFlatterzoneFreedom(candidate,referenceZone));
   const geometryOptions=(candidate:Candidate,options:OptimizerOptions)=>({...options,zone:candidate.options.zone,zoneSlack:candidate.options.zoneSlack});
   const grouped=plans.flatMap(options=>{
     // Sampled searches can miss a good layout. Every row may use the layouts its permissions admit.
-    const pool=baseUsage.filter(entry=>eligible(options,entry)).map(({candidate})=>candidate);
+    const allowsFreedom=options.hyphenate||options.tracking.enabled||options.widthScale.enabled;
+    const pool=(allowsFreedom?capturedUsage:baseUsage).filter(entry=>eligible(options,entry)).map(({candidate})=>candidate);
     const grid=selectImplicitCandidates(pool,IMPLICIT_VARIANTS_PER_GROUP,scope);
-    if(!graph)return grid.map(candidate=>({...candidate,options}));
+    const variants=grid.map(candidate=>({...candidate,options:geometryOptions(candidate,options)}));
+    if(!graph)return variants;
     const keys=new Set(grid.map(candidate=>graphKey(candidate,frames)));
-    const extras=selectGraphCandidates(pool.filter(candidate=>!keys.has(graphKey(candidate,frames))),IMPLICIT_GRAPH_EXTRAS_PER_GROUP,scope,frames);
-    return [...grid.map(candidate=>({...candidate,options})),...extras.map(candidate=>({...candidate,options,graphOnly:true}))];
+    const extraPool=pool.filter(candidate=>!usesFlatterzoneFreedom(candidate,referenceZone)&&!keys.has(graphKey(candidate,frames)));
+    const extras=selectGraphCandidates(extraPool,IMPLICIT_GRAPH_EXTRAS_PER_GROUP,scope,frames);
+    return [...variants,...extras.map(candidate=>({...candidate,options,graphOnly:true}))];
   });
   if(graph&&usage.some(({candidate})=>candidate.comparison)){
     const strictest=[...plans].sort((a,b)=>implicitGroup(a).order-implicitGroup(b).order);
@@ -247,8 +256,8 @@ export function groupImplicitCandidates(candidates:Candidate[],scope:Scope,plans
       }),frames);
       const existing=new Set(grouped.filter(candidate=>showsHyphenBudget(candidate.options,budget)).map(candidate=>graphKey(candidate,frames)));
       const pool=[...presets.values()].map(({candidate})=>candidate);
-      const alternatives=pool.filter(candidate=>candidate.measureInset||candidate.zoneFreedom||candidate.options.zone!==referenceZone);
-      const reference=pool.filter(candidate=>!candidate.measureInset&&!candidate.zoneFreedom&&candidate.options.zone===referenceZone);
+      const alternatives=pool.filter(candidate=>candidate.measureInset||usesFlatterzoneFreedom(candidate,referenceZone));
+      const reference=pool.filter(candidate=>!candidate.measureInset&&!usesFlatterzoneFreedom(candidate,referenceZone));
       const winners=[...selectScenarioCandidates(alternatives,48,scope,frames),
         ...selectGraphCandidates(reference,32,scope,frames)];
       for(const candidate of winners){

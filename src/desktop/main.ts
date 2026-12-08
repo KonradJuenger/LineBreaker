@@ -13,10 +13,10 @@ import {makeMeasure} from './shaping';
 import {refineTracking,refinementTrackingLimit} from '../core/tracking-refinement';
 import {divisionEnding,measureWordGaps} from '../core/typography';
 import {reportCandidate} from '../core/candidate-report';
-import {implicitGroup,implicitReferenceOptions,selectGraphCandidates,selectImplicitCandidates,selectScenarioCandidates,type ImplicitHyphenBudget} from '../core/implicit-search';
+import {implicitGroup,implicitReferenceOptions,selectGraphCandidates,selectImplicitCandidates,selectScenarioCandidates,usesFlatterzoneFreedom,type ImplicitHyphenBudget} from '../core/implicit-search';
 import {refinementDiscounts,refinementProfile,refinementSearchOptions} from '../core/metric-profile';
 import {withParagraphLocks,type ParagraphLocks} from '../core/paragraph-locks';
-import {compositionKey,graphKey} from '../core/diversity';
+import {compositionKey,graphKey,scenarioKey} from '../core/diversity';
 import {LIVE_UPDATES_PER_SECOND,previewLimiter} from '../core/intermediate';
 let window: BrowserWindow; let snapshot: DocumentSnapshot | null = null;
 let worker: Worker | null = null; let candidates: Candidate[] = []; const bindings: FontBinding[] = [];
@@ -85,11 +85,11 @@ function searchWorker(snapshot:DocumentSnapshot,options:OptimizerOptions,liveHyp
 }
 async function prepareRefinements(captured:DocumentSnapshot,originals:Candidate[],stages:[Candidate[],Candidate[]],
   publishGraph:(candidates:Candidate[])=>void){
+  const refinementGroup=(candidate:Candidate)=>implicitGroup(candidate.options).key+'/'+scenarioKey(candidate);
   const rows=new Map<string,Candidate[]>();
-  const referenceZone=originals.find(candidate=>!candidate.graphOnly&&!candidate.freedomRow)?.options.zone;
   for(const candidate of originals){
-    if(candidate.measureInset||candidate.zoneFreedom||candidate.options.zone!==referenceZone)continue;
-    const key=implicitGroup(candidate.options).key;
+    if(candidate.measureInset||candidate.freedomRow||(candidate.graphOnly&&usesFlatterzoneFreedom(candidate)))continue;
+    const key=refinementGroup(candidate);
     const row=rows.get(key)??[];
     row.push(candidate);rows.set(key,row);
   }
@@ -109,7 +109,7 @@ async function prepareRefinements(captured:DocumentSnapshot,originals:Candidate[
       for(const stage of [1,2] as const){
         const options=refinementSearchOptions(base,stage);
         const profile=refinementProfile(stage,discounts);
-        const pool=stages[stage-1].filter(candidate=>implicitGroup(candidate.options).key===key);
+        const pool=stages[stage-1].filter(candidate=>refinementGroup(candidate)===key);
         for(const candidate of row){
           const withinLimit=candidate.lines.every((line,i)=>{
             if(line.begin<captured.selection.begin||line.begin>=captured.selection.end||divisionEnding(line)===null)return true;
