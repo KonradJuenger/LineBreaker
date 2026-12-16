@@ -335,7 +335,12 @@ if(primaryInstance)app.whenReady().then(async () => {
       checkCancelled();
       const searchId=randomUUID();
       const originals=estimated.map(candidate=>({...candidate,id:`${searchId}:${candidate.id}`}));
-      if(!originals.length)throw new Error('No layout fits this frame with at least two words on the last line of each multiline paragraph. Try resizing the frame.');
+      if(!originals.length){
+        const reason=captured.frames&&!options.allowFrameReflow?
+          'No layout fits while keeping text in its current linked frames and requiring at least two words on the last line of each multiline paragraph. Enable "Allow text to move between linked frames" or resize the frames.':
+          'No layout fits this frame with at least two words on the last line of each multiline paragraph. Try resizing the frame.';
+        throw new Error(reason);
+      }
       progress('Preparing tracking refinements…');
       const refinements=await prepareRefinements(captured,originals,stages,publishGraph);
       checkCancelled();

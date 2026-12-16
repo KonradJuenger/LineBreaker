@@ -212,6 +212,13 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
   const measureCache=new Map<string,MoveSet>();
   const divisionsByEnd=new Map<number,boolean|'approved'|'pattern'|'discretionary'>(divisions);
   const breaks=new Set<number>([snapshot.text.length]);
+  // Keep native wraps inside compounds without inserting a second hyphen.
+  for(const line of original.values()){
+    if(line.breakKind==='literal hyphen'&&line.end===line.next&&/[-\u2010]/u.test(snapshot.text[line.end-1])){
+      breaks.add(line.end);
+      divisionsByEnd.delete(line.end);
+    }
+  }
   // Native/PDF ranges end at the last visible character. `next` consumes spaces and breaks.
   const blockedHyphens=new Set<number>();
   if(o.hyphenate&&snapshot.text.includes('\u00ad')&&(o.forbidden.length||Object.keys(o.exceptions).length)){
@@ -258,6 +265,17 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
     if(paragraph&&begin>=paragraph.begin)paragraphs.set(begin,paragraphIndex);
   }
   const linked=snapshot.frames;
+  // Affinity can advance a paragraph even when our leading estimate leaves
+  // room for one more line. Preserve observed transitions in fixed-frame mode.
+  const nativeBottoms=new Map<number,number>();
+  const nativeStarts=new Map<number,number>();
+  if(linked&&!o.allowFrameReflow){
+    snapshot.originalLines?.forEach((line,index)=>{
+      if(line.frameIndex!==undefined&&line.frameIndex>=0)nativeBottoms.set(line.frameIndex,index+1);
+      if(line.frameIndex!==undefined&&line.frameIndex>0&&linked[line.frameIndex]?.begin===line.begin)
+        nativeStarts.set(line.begin,index);
+    });
+  }
   const containers=linked??[{top:0,height:snapshot.frame.height,width:snapshot.frame.width,begin:0,nodeId:''}];
   const allFrames=containers.map((_,index)=>index);
   function getMoves(begin:number,onMeasure:()=>void,frameWidth=snapshot.frame.width):MoveSet{
@@ -534,14 +552,18 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
                 (line.hyphen&&o.maxHyphensPerParagraph!==undefined&&scoring.divisions>=o.maxHyphensPerParagraph)))continue;
               if(expectedLines!==undefined&&(count>expectedLines||count===expectedLines&&line.next<snapshot.text.length))continue;
               let y=frameY;
+              let fitHeight=line.height;
               if(linked){
                 if(!o.allowFrameReflow&&line.next>(containers[frameIndex+1]?.begin??snapshot.text.length))continue;
-                // Native flow advances only when the next line no longer fits.
-                if(containers.slice(0,frameIndex).some(f=>Math.max(y,f.top)+line.height<=f.top+f.height+.001))continue;
+                const observedTransition=nativeStarts.get(begin)===state.count;
+                if(!observedTransition&&containers.slice(0,frameIndex).some(f=>Math.max(y,f.top)+line.height<=f.top+f.height+.001))continue;
                 y=Math.max(y,container.top);
-                if(y+line.height>container.top+container.height+.001)continue;
+                // Leading is baseline spacing. The last line only needs room for its type.
+                if(nativeBottoms.get(frameIndex)===count&&line.next===(containers[frameIndex+1]?.begin??snapshot.text.length))
+                  fitHeight=Math.min(line.height,snapshot.originalLines![count-1].height);
+                if(y+fitHeight>container.top+container.height+.001)continue;
               }
-              if(y+line.height>snapshot.frame.height+0.001)continue;
+              if(y+fitHeight>snapshot.frame.height+0.001)continue;
               const nextY=y+line.height+(line.next>=p.end?p.after:0)+blankHeight;
               if(blankHeight&&nextY>snapshot.frame.height+0.001)continue;
               const priorInFrame=!linked||state.lineY>=container.top-.001;
@@ -586,7 +608,11 @@ export function prepareSearch(snapshot:DocumentSnapshot,options:OptimizerOptions
     progress(true);
     pass(window?4:observer?.beamWidth??2);
     publish();
-    if(!window&&observer?.beamWidth===undefined){progress(true);pass(32);}
+    // Implicit searches use narrow beams for speed. If a narrow pass cannot
+    // complete even one layout, widen it before concluding the constraints
+    // are infeasible; long linked stories with widow checks can prune every
+    // path that would have completed.
+    if(!window&&(observer?.beamWidth===undefined||!complete.size)){progress(true);pass(32);}
     publish();
     progress(true);
     return bestPaths(observer?.graph?48:100)

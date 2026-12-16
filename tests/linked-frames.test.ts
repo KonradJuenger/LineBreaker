@@ -28,6 +28,18 @@ it('flows a paragraph into the next linked frame without placing lines in the ga
   }
 });
 
+it('preserves a native frame transition even if the estimated leading leaves an extra slot',()=>{
+  const measure=(a:number,b:number)=>(b-a)*5;
+  const source=optimize(snapshot,{...DEFAULTS,hyphenate:false,allowFrameReflow:true},measure)[0];
+  const originalLines=source.lines.map(line=>({...line,frameIndex:line.y>=110?1:0}));
+  const boundary=originalLines.find(line=>line.frameIndex===1)!.begin;
+  const input={...snapshot,originalLines,frames:snapshot.frames!.map((f,i)=>i?{...f,begin:boundary}:{...f,height:37})};
+  const results=optimize(input,{...DEFAULTS,hyphenate:false,allowFrameReflow:false},measure);
+  expect(results.length).toBeGreaterThan(0);
+  for(const candidate of results)
+    expect(candidate.lines.find(line=>line.y>=110)?.begin).toBe(boundary);
+});
+
 it('rejects a story that fits the combined bounds but exceeds the linked boxes',()=>{
   expect(optimize({...snapshot,frames:snapshot.frames!.map(f=>({...f,height:12}))},{...DEFAULTS,hyphenate:false,allowFrameReflow:true},(a,b)=>(b-a)*5)).toEqual([]);
 });

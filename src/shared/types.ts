@@ -51,6 +51,8 @@ export type GeometrySource = 'native PDF' | 'shaped estimate' | 'fitted estimate
 export type BreakKind = 'space' | 'pattern' | 'approved' | 'discretionary' | 'native division' | 'literal hyphen' | 'forced' | 'paragraph';
 export interface LineMeasurement extends Adjustment {
   measureInset?: number;
+  /** Frame containing this line in the native PDF export. */
+  frameIndex?: number;
   wordGaps?: WordGap[];
   geometrySource?: GeometrySource;
   gapSource?: GeometrySource;

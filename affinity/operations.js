@@ -200,6 +200,10 @@ function flatterwerkOperation(input) {
           const pos=snapshot.positions[line.end];
           if(snapshot.text[line.end]!=='\u00ad'){builder.addCommand(DocumentCommand.createInsertGlyph(select(doc,frame,pos,pos),CharGlyph.create(0x00ad)));edits.push({start:line.end,delta:1,break:false});}
           builder.addCommand(DocumentCommand.createFormatText(select(doc,frame,pos,pos+1),StoryDelta.createIsNoBreak(false)));
+        }else if(line.breakKind==='literal hyphen'&&line.next===line.end){
+          // Releasing only the hyphen can leave it on a line by itself.
+          const from=Math.max(line.begin,line.end-2),to=Math.min(snapshot.selection.end,line.end+1);
+          builder.addCommand(DocumentCommand.createFormatText(select(doc,frame,snapshot.positions[from],snapshot.positions[to]),StoryDelta.createIsNoBreak(false)));
         }else if(candidate.options.explicitBreaks){
           builder.addCommand(DocumentCommand.createSetText(select(doc,frame,snapshot.positions[line.end],snapshot.positions[line.next]),'\u2028'));
           edits.push({start:line.end,delta:1-(line.next-line.end),break:true});

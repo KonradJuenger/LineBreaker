@@ -35,10 +35,18 @@ export function extractLines(items: PositionedText[], snapshot: DocumentSnapshot
     const paragraph = snapshot.paragraphs.findIndex(p => begin >= p.begin && begin < p.end);
     const p = snapshot.paragraphs[paragraph];
     if (!p) throw new Error('PDF line outside a known paragraph.');
+    // Keep y relative to the first line for layout scoring, but identify the
+    // native frame in absolute PDF page coordinates. Relative y loses the
+    // first line's baseline offset, which can differ between linked frames
+    // with different type sizes.
+    const frameIndex=snapshot.frames?.findIndex(frame=>{
+      const baselineFromTop=snapshot.frame.height-row[0].transform[5];
+      return baselineFromTop>=frame.top-.25&&baselineFromTop<=frame.top+frame.height+.25;
+    });
     const left = Math.min(...row.map(i => i.transform[4]));
     const right = Math.max(...row.map(i => i.transform[4] + i.width));
     const visible=snapshot.text.slice(begin,end);
-    return { begin, end, next:cursor, text:visible, width:right-left, available:(snapshot.frames?.filter(f=>firstY-row[0].transform[5]>=f.top-.25).at(-1)?.width??snapshot.frame.width)-p.left-p.right-(begin===p.begin?p.first:0), x:left,y:firstY-row[0].transform[5],height:Math.max(...row.map(i=>i.height)),hyphen,paragraph,final,tracking:0,widthScale:1,
+    return { begin, end, next:cursor, text:visible, width:right-left, available:(frameIndex!==undefined&&frameIndex>=0?snapshot.frames![frameIndex].width:snapshot.frame.width)-p.left-p.right-(begin===p.begin?p.first:0), x:left,y:firstY-row[0].transform[5],height:Math.max(...row.map(i=>i.height)),frameIndex,hyphen,paragraph,final,tracking:0,widthScale:1,
       geometrySource:'native PDF',breakKind:hyphen?discretionary?'discretionary':'native division':forced?'forced':final?'paragraph':/[-‐‑]$/u.test(visible)?'literal hyphen':'space' };
   });
   if (normalized(snapshot.text.slice(cursor))) throw new Error('PDF is missing source text, possibly because of overflow.');
@@ -52,7 +60,7 @@ export function verifyCandidate(candidate: Candidate, actual: LineMeasurement[],
     if (a.begin!==planned.begin||a.end!==planned.end||a.hyphen!==planned.hyphen) return reject(`Affinity wrapped line ${i+1} differently.`);
     if(planned.measureInset&&a.width>a.available-planned.measureInset+.25)return reject(`Line ${i+1} exceeds the selected measure.`);
     if(snapshot.frames){
-      const owner=snapshot.frames.findIndex(frame=>a.y>=frame.top-.25&&a.y+a.height<=frame.top+frame.height+.25);
+      const owner=a.frameIndex??snapshot.frames.findIndex(frame=>a.y>=frame.top-.25&&a.y+a.height<=frame.top+frame.height+.25);
       if(owner<0)return reject('Candidate overflows a linked frame.');
       if(!candidate.options.allowFrameReflow&&owner!==snapshot.frames.reduce((owner,frame,index)=>frame.begin<=planned.begin?index:owner,0))return reject('Text moved to another linked frame.');
     }

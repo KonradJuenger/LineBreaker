@@ -265,6 +265,17 @@ describe('rhythm search',()=>{
     expect(allowed.score).toBeLessThan(denied.score);
     expect(scoreLayout(denied.lines,options,input.selection,input)).toBeCloseTo(denied.score);
   });
+  it('retains a native compound break without adding a discretionary hyphen',()=>{
+    const input=inputFor('self-made art',8);
+    const measure=(begin:number,end:number)=>end-begin;
+    const original=optimize(inputFor('self- made art',8),DEFAULTS,measure)[0].lines[0];
+    input.originalLines=[{...original,next:5,breakKind:'literal hyphen'}];
+    for(const hyphenate of [true,false]){
+      const result=optimize(input,{...DEFAULTS,hyphenate},measure,new Map([[5,true]]))[0];
+      expect(result.lines[0]).toMatchObject({text:'self-',end:5,next:5,hyphen:false,breakKind:'literal hyphen'});
+      expect(result.lines[1].text).toBe('made art');
+    }
+  });
   it('counts a literal hyphen toward the limit on consecutive hyphenated lines',()=>{
     const input=inputFor('Link- abcdefghi end here',8);
     const division=input.text.indexOf('abcdefghi')+4;
